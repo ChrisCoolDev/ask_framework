@@ -1,0 +1,35 @@
+# Ask
+
+An API-first, Laravel-inspired Haskell web framework built on `ReaderT` + Handles and WAI/Warp.
+
+## Monorepo Packages
+
+- `packages/ask-core`: `AskM` (`ReaderT env IO`), dependency injection (`Has` / Handles), configuration, structured logging, and HTTP exceptions (`abort`).
+- `packages/ask-validation`: Declarative `Applicative` validation collecting field errors for HTTP 422 responses.
+- `packages/ask-http`: Request/Response types, Radix Tree router, middleware pipeline, exception handler, and WAI/Warp adapter.
+- `packages/ask-db`: Database backend abstractions, connection pools, transactions, migrations, and repository helpers.
+- `packages/ask-db-sqlite`: SQLite driver implementation.
+- `packages/ask`: Umbrella facade package re-exporting `Ask.Core`, `Ask.Validation`, `Ask.Http`, and `Ask.Db`.
+- `packages/ask-cli`: `ask` CLI (`--version`, generators, migrations).
+- `examples/todo-api`: Reference CRUD API built with Ask.
+
+## Quickstart (Docker)
+
+Requires Docker and Docker Compose.
+
+```sh
+# 1. Build the GHC 9.10 development image
+make build-image
+
+# 2. Populate the Hackage package index
+make update
+
+# 3. Compile all packages and test suites
+make build
+
+# 4. Run all test suites
+make test
+
+# 5. Open an interactive shell inside the container
+make shell
+```

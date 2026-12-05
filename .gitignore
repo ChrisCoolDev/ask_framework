@@ -1,0 +1,13 @@
+dist-newstyle/
+cabal.project.local*
+.cabal/
+*.hi
+*.o
+*.dyn_hi
+*.dyn_o
+*.sqlite
+*.sqlite3
+*.db
+.env
+.env.local
+.DS_Store

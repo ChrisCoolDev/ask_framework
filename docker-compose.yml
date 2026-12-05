@@ -1,0 +1,19 @@
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    image: ask-dev:ghc9.10
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - ask-cabal-cache:/cabal
+      - ask-dist-newstyle:/workspace/dist-newstyle
+    ports:
+      - "8080:8080"
+    stdin_open: true
+    tty: true
+
+volumes:
+  ask-cabal-cache:
+  ask-dist-newstyle:

@@ -1,0 +1,18 @@
+FROM haskell:9.10-slim-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libsqlite3-dev \
+        sqlite3 \
+        pkg-config \
+        zlib1g-dev \
+        ca-certificates \
+        git \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CABAL_DIR=/cabal
+
+WORKDIR /workspace
+
+CMD ["bash"]

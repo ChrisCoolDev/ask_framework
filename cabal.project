@@ -1,0 +1,11 @@
+packages:
+  packages/ask-core
+  packages/ask-validation
+  packages/ask-http
+  packages/ask-db
+  packages/ask-db-sqlite
+  packages/ask
+  packages/ask-cli
+  examples/todo-api
+
+tests: True
