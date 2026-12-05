@@ -1,8 +1,23 @@
 cabal-version: 3.0
 name:          ask-db-sqlite
 version:       0.1.0.0
+synopsis:      SQLite database driver for Ask
+description:
+  Thread-safe SQLite backend for ask-db built on direct-sqlite with WAL mode,
+  foreign key enforcement, and atomic transactions.
+homepage:      https://github.com/ChrisCoolDev/ask_framework
+bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
+license-file:  LICENSE
+author:        Chris
+maintainer:    talchrist09@gmail.com
+category:      Web
 build-type:    Simple
+
+source-repository head
+  type:     git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  subdir:   packages/ask-db-sqlite
 
 common warnings
   default-language:   GHC2021
@@ -23,8 +38,8 @@ library
   hs-source-dirs:  src
   exposed-modules: Ask.Db.Sqlite
   build-depends:
-    , ask-core
-    , ask-db
+    , ask-core       >=0.1     && <0.2
+    , ask-db         >=0.1     && <0.2
     , base           >=4.18    && <5
     , bytestring     >=0.11    && <0.13
     , direct-sqlite  >=2.3.26  && <2.4

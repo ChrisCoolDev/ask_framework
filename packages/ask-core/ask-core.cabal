@@ -1,8 +1,24 @@
 cabal-version: 3.0
 name:          ask-core
 version:       0.1.0.0
+synopsis:      Core monad, Handle DI, config, logging, and HTTP errors for Ask
+description:
+  Foundational runtime primitives for the Ask web framework: AskM
+  (ReaderT env IO), compile-time Handle dependency injection (Has),
+  Laravel-style HTTP abort helpers, .env configuration, and structured logging.
+homepage:      https://github.com/ChrisCoolDev/ask_framework
+bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
+license-file:  LICENSE
+author:        Chris
+maintainer:    talchrist09@gmail.com
+category:      Web
 build-type:    Simple
+
+source-repository head
+  type:     git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  subdir:   packages/ask-core
 
 common warnings
   default-language:   GHC2021

@@ -1,8 +1,23 @@
 cabal-version: 3.0
 name:          ask
 version:       0.1.0.0
+synopsis:      Laravel-inspired Haskell web framework built on ReaderT and WAI/Warp
+description:
+  Umbrella package for the Ask web framework, re-exporting Ask.Core,
+  Ask.Validation, Ask.Http, and Ask.Db behind a unified API.
+homepage:      https://github.com/ChrisCoolDev/ask_framework
+bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
+license-file:  LICENSE
+author:        Chris
+maintainer:    talchrist09@gmail.com
+category:      Web
 build-type:    Simple
+
+source-repository head
+  type:     git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  subdir:   packages/ask
 
 common warnings
   default-language:   GHC2021
@@ -21,10 +36,10 @@ library
   hs-source-dirs:  src
   exposed-modules: Ask
   build-depends:
-    , ask-core
-    , ask-db
-    , ask-http
-    , ask-validation
+    , ask-core        >=0.1  && <0.2
+    , ask-db          >=0.1  && <0.2
+    , ask-http        >=0.1  && <0.2
+    , ask-validation  >=0.1  && <0.2
     , base            >=4.18 && <5
 
 test-suite ask-test

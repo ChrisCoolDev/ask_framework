@@ -1,8 +1,23 @@
 cabal-version: 3.0
 name:          ask-http
 version:       0.1.0.0
+synopsis:      WAI/Warp HTTP layer, Radix router, and middleware pipeline for Ask
+description:
+  HTTP request/response primitives, Segment Trie router with Laravel-style DSL,
+  onion middleware pipeline, JSON exception handler, and WAI/Warp adapter for Ask.
+homepage:      https://github.com/ChrisCoolDev/ask_framework
+bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
+license-file:  LICENSE
+author:        Chris
+maintainer:    talchrist09@gmail.com
+category:      Web
 build-type:    Simple
+
+source-repository head
+  type:     git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  subdir:   packages/ask-http
 
 common warnings
   default-language:   GHC2021
@@ -31,8 +46,8 @@ library
     Ask.Http.Server
   build-depends:
     , aeson             >=2.1  && <2.3
-    , ask-core
-    , ask-validation
+    , ask-core          >=0.1  && <0.2
+    , ask-validation    >=0.1  && <0.2
     , base              >=4.18 && <5
     , bytestring        >=0.11 && <0.13
     , case-insensitive  >=1.2  && <1.3
