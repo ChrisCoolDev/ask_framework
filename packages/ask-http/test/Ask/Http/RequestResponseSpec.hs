@@ -1,0 +1,88 @@
+{-# LANGUAGE DeriveAnyClass #-}
+
+module Ask.Http.RequestResponseSpec (spec) where
+
+import Ask.Core (HttpError (..), runAskM, tryHttpError)
+import Ask.Http.Request
+import Ask.Http.Request qualified as Req
+import Ask.Http.Response
+import Data.Aeson (FromJSON, ToJSON, Value (..), decode, encode, object, (.=))
+import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import GHC.Generics (Generic)
+import Test.Hspec (Spec, describe, it, shouldBe)
+
+data SamplePayload = SamplePayload
+  { title :: !Text
+  , done :: !Bool
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (FromJSON, ToJSON)
+
+spec :: Spec
+spec = describe "Ask.Http.Request & Ask.Http.Response" $ do
+  it "normalizes URL paths with splitPathSegments" $ do
+    splitPathSegments "" `shouldBe` []
+    splitPathSegments "/" `shouldBe` []
+    splitPathSegments "/a/b/" `shouldBe` ["a", "b"]
+    splitPathSegments "/a//b" `shouldBe` ["a", "b"]
+
+  it "parses FromParam values for Text, Int, and Bool" $ do
+    parseParam @Text "hello" `shouldBe` Right "hello"
+    parseParam @Int "42" `shouldBe` Right 42
+    parseParam @Int "abc" `shouldBe` Left "expected an integer, got: abc"
+    parseParam @Bool "true" `shouldBe` Right True
+    parseParam @Bool "1" `shouldBe` Right True
+    parseParam @Bool "false" `shouldBe` Right False
+    parseParam @Bool "0" `shouldBe` Right False
+    parseParam @Bool "nope" `shouldBe` Left "expected a boolean (true/false/1/0), got: nope"
+
+  it "extracts routeParams, queryParams, headers, and jsonBody" $ do
+    let req =
+          (emptyRequest POST "/todos/42")
+            { Req.routeParams = Map.fromList [("id", "42"), ("bad", "xyz")]
+            , Req.queryParams = Map.fromList [("page", Just "3"), ("flag", Nothing)]
+            , Req.headers = [("X-Request-Id", "req-123")]
+            , Req.body = encode (SamplePayload {title = "Write Ask", done = False})
+            }
+
+    idVal <- runAskM () (requireParam @Int "id" req)
+    idVal `shouldBe` 42
+    badMissing <- runAskM () (tryHttpError (requireParam @Int "missing" req))
+    badMissing `shouldBe` Left (HttpError 400 "BAD_REQUEST" "missing route parameter: missing" Nothing)
+
+    badParse <- runAskM () (tryHttpError (requireParam @Int "bad" req))
+    badParse `shouldBe` Left (HttpError 400 "BAD_REQUEST" "expected an integer, got: xyz" Nothing)
+
+    queryParam "page" req `shouldBe` Just "3"
+    queryParam "flag" req `shouldBe` Just ""
+    queryParam "absent" req `shouldBe` Nothing
+    queryParamAs @Int "page" req `shouldBe` Right (Just 3)
+    queryParamAs @Int "absent" req `shouldBe` Right Nothing
+
+    header "x-request-id" req `shouldBe` Just "req-123"
+
+    decoded <- runAskM () (jsonBody @SamplePayload req)
+    decoded `shouldBe` SamplePayload {title = "Write Ask", done = False}
+
+    invalidJson <- runAskM () (tryHttpError (jsonBody @SamplePayload (req {Req.body = "{not json"})))
+    case invalidJson of
+      Left err -> err.status `shouldBe` 400
+      Right _ -> fail "expected 400 HttpError for invalid JSON"
+
+  it "builds and modifies Response values without duplicate headers" $ do
+    let res0 = jsonResponse 201 (object ["id" .= (1 :: Int)])
+        res1 = withHeader "x-custom" "v1" res0
+        res2 = withStatus 202 (withHeader "X-Custom" "v2" res1)
+    res2.status `shouldBe` 202
+    res2.headers
+      `shouldBe` [ ("X-Custom", "v2")
+                 , ("Content-Type", "application/json; charset=utf-8")
+                 ]
+    decode @Value res2.body `shouldBe` Just (object ["id" .= (1 :: Int)])
+
+    let txtRes = textResponse 200 "hello"
+    txtRes.status `shouldBe` 200
+    txtRes.body `shouldBe` "hello"
+    noContentResponse.status `shouldBe` 204
+    noContentResponse.body `shouldBe` ""
