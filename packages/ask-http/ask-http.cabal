@@ -7,7 +7,9 @@ build-type:    Simple
 common warnings
   default-language:   GHC2021
   default-extensions:
+    DerivingStrategies
     DuplicateRecordFields
+    GeneralizedNewtypeDeriving
     NoFieldSelectors
     OverloadedRecordDot
     OverloadedStrings
@@ -19,19 +21,49 @@ common warnings
 library
   import:          warnings
   hs-source-dirs:  src
-  exposed-modules: Ask.Http
+  exposed-modules:
+    Ask.Http
+    Ask.Http.ExceptionHandler
+    Ask.Http.Middleware
+    Ask.Http.Request
+    Ask.Http.Response
+    Ask.Http.Router
+    Ask.Http.Server
   build-depends:
+    , aeson             >=2.1  && <2.3
     , ask-core
     , ask-validation
-    , base            >=4.18 && <5
+    , base              >=4.18 && <5
+    , bytestring        >=0.11 && <0.13
+    , case-insensitive  >=1.2  && <1.3
+    , containers        >=0.6  && <0.8
+    , http-types        >=0.12 && <0.13
+    , text              >=2.0  && <2.2
+    , time              >=1.12 && <1.15
+    , wai               >=3.2  && <3.3
+    , warp              >=3.3  && <3.5
 
 test-suite ask-http-test
   import:         warnings
   type:           exitcode-stdio-1.0
   hs-source-dirs: test
   main-is:        Spec.hs
+  other-modules:
+    Ask.Http.MiddlewareSpec
+    Ask.Http.RequestResponseSpec
+    Ask.Http.RouterSpec
+    Ask.Http.ServerSpec
   ghc-options:    -threaded -rtsopts -with-rtsopts=-N
   build-depends:
+    , aeson
+    , ask-core
     , ask-http
-    , base      >=4.18 && <5
-    , hspec     >=2.10 && <3
+    , base              >=4.18 && <5
+    , bytestring
+    , case-insensitive
+    , containers
+    , hspec             >=2.10 && <3
+    , http-types
+    , text
+    , wai
+    , wai-extra         >=3.1  && <3.2

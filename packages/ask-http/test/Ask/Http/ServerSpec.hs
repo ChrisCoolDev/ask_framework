@@ -1,0 +1,200 @@
+{-# LANGUAGE DeriveAnyClass #-}
+
+module Ask.Http.ServerSpec (spec) where
+
+import Ask.Core
+  ( Has (..)
+  , Logger
+  , abortNotFound
+  , inject
+  , liftIO
+  , mkMemoryLogger
+  )
+import Ask.Http.Middleware (corsMiddleware, defaultCorsConfig, requestLoggerMiddleware)
+import Ask.Http.Request (jsonBody, requireParam)
+import Ask.Http.Response (created, ok)
+import Ask.Http.Router (Router, buildRouter, get, group, post)
+import Ask.Http.Server (ServerConfig (..), defaultServerConfig, toWaiApplicationWith)
+import Data.Aeson (FromJSON, ToJSON, Value (..), decode, encode, object, (.=))
+import Data.ByteString.Lazy qualified as BSL
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import GHC.Generics (Generic)
+import Network.HTTP.Types qualified as HT
+import Network.Wai qualified as Wai
+import Network.Wai.Test (SRequest (..), SResponse (..), defaultRequest, runSession, setPath, srequest)
+import Test.Hspec (Spec, describe, it, shouldBe)
+
+data Todo = Todo
+  { id :: !Int
+  , title :: !Text
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (FromJSON, ToJSON)
+
+newtype CreateTodoBody = CreateTodoBody
+  { title :: Text
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (FromJSON, ToJSON)
+
+data TodoStore = TodoStore
+  { findById :: Int -> IO (Maybe Todo)
+  , create :: Text -> IO Todo
+  }
+
+data AppEnv = AppEnv
+  { logger :: Logger
+  , store :: TodoStore
+  }
+
+instance Has Logger AppEnv where
+  getDep env = env.logger
+
+instance Has TodoStore AppEnv where
+  getDep env = env.store
+
+makeEnv :: IO (AppEnv, IO Int)
+makeEnv = do
+  (memLogger, readLogs) <- mkMemoryLogger minBound
+  ref <- newIORef (Map.singleton 1 (Todo {id = 1, title = "Learn Ask"}))
+  let storeHandle =
+        TodoStore
+          { findById = \tid -> Map.lookup tid <$> readIORef ref
+          , create = \t -> atomicModifyIORef' ref $ \m ->
+              let nextId = maybe 1 ((+ 1) . fst) (Map.lookupMax m)
+                  todo = Todo {id = nextId, title = t}
+               in (Map.insert nextId todo m, todo)
+          }
+      env = AppEnv {logger = memLogger, store = storeHandle}
+  pure (env, length <$> readLogs)
+
+testRouter :: Router AppEnv
+testRouter = buildRouter $ do
+  group "/api/v1" $ do
+    get "/todos/:id" $ \req -> do
+      tid <- requireParam @Int "id" req
+      storeHandle <- inject @TodoStore
+      mTodo <- liftIO (storeHandle.findById tid)
+      case mTodo of
+        Nothing -> abortNotFound "Todo not found"
+        Just todo -> ok todo
+    post "/todos" $ \req -> do
+      payload <- jsonBody @CreateTodoBody req
+      storeHandle <- inject @TodoStore
+      todo <- liftIO (storeHandle.create payload.title)
+      created todo
+    get "/boom" (\_ -> liftIO (ioError (userError "secret db crash")))
+
+spec :: Spec
+spec = describe "Ask.Http.Server (WAI integration)" $ do
+  it "handles GET/POST routes with DI handles, middlewares, 400, 404, and 405" $ do
+    (env, countLogs) <- makeEnv
+    let app =
+          toWaiApplicationWith
+            defaultServerConfig
+            env
+            [requestLoggerMiddleware, corsMiddleware defaultCorsConfig]
+            testRouter
+
+    runSession
+      ( do
+          -- 200 OK
+          res200 <- srequest (SRequest (setPath defaultRequest "/api/v1/todos/1") "")
+          liftIO $ HT.statusCode (simpleStatus res200) `shouldBe` 200
+          liftIO $ decode (simpleBody res200) `shouldBe` Just (Todo {id = 1, title = "Learn Ask"})
+          liftIO $ lookup "Access-Control-Allow-Origin" (simpleHeaders res200) `shouldBe` Just "*"
+
+          -- 404 from controller abortNotFound
+          res404 <- srequest (SRequest (setPath defaultRequest "/api/v1/todos/999") "")
+          liftIO $ HT.statusCode (simpleStatus res404) `shouldBe` 404
+
+          -- 201 Created
+          let postReq =
+                (setPath defaultRequest "/api/v1/todos")
+                  { Wai.requestMethod = "POST"
+                  }
+          res201 <- srequest (SRequest postReq (encode (CreateTodoBody {title = "Ship Phase 2"})))
+          liftIO $ HT.statusCode (simpleStatus res201) `shouldBe` 201
+          liftIO $ decode (simpleBody res201) `shouldBe` Just (Todo {id = 2, title = "Ship Phase 2"})
+
+          -- 400 Invalid JSON
+          res400 <- srequest (SRequest postReq "{bad")
+          liftIO $ HT.statusCode (simpleStatus res400) `shouldBe` 400
+
+          -- 405 Method Not Allowed with Allow header
+          let delReq =
+                (setPath defaultRequest "/api/v1/todos")
+                  { Wai.requestMethod = "DELETE"
+                  }
+          res405 <- srequest (SRequest delReq "")
+          liftIO $ HT.statusCode (simpleStatus res405) `shouldBe` 405
+          liftIO $ lookup "Allow" (simpleHeaders res405) `shouldBe` Just "POST"
+
+          -- 404 Unknown route
+          resUnknown <- srequest (SRequest (setPath defaultRequest "/api/v1/unknown") "")
+          liftIO $ HT.statusCode (simpleStatus resUnknown) `shouldBe` 404
+      )
+      app
+
+    loggedCount <- countLogs
+    loggedCount `shouldBe` 6
+
+  it "renders 500 JSON hiding details when debugMode=False and showing when debugMode=True" $ do
+    (env, _) <- makeEnv
+    let prodApp = toWaiApplicationWith (defaultServerConfig {debugMode = False}) env [] testRouter
+        devApp = toWaiApplicationWith (defaultServerConfig {debugMode = True}) env [] testRouter
+
+    runSession
+      ( do
+          resProd <- srequest (SRequest (setPath defaultRequest "/api/v1/boom") "")
+          liftIO $ HT.statusCode (simpleStatus resProd) `shouldBe` 500
+          liftIO $
+            decode @Value (simpleBody resProd)
+              `shouldBe` Just
+                ( object
+                    [ "status" .= (500 :: Int)
+                    , "code" .= ("INTERNAL_SERVER_ERROR" :: Text)
+                    , "message" .= ("Internal Server Error" :: Text)
+                    ]
+                )
+      )
+      prodApp
+
+    runSession
+      ( do
+          resDev <- srequest (SRequest (setPath defaultRequest "/api/v1/boom") "")
+          liftIO $ HT.statusCode (simpleStatus resDev) `shouldBe` 500
+          liftIO $
+            case decode @Value (simpleBody resDev) of
+              Just (Object _) -> pure ()
+              other -> fail ("expected JSON object, got: " ++ show other)
+          liftIO $ BSL.null (simpleBody resDev) `shouldBe` False
+      )
+      devApp
+
+  it "rejects oversized request bodies with 413 PAYLOAD_TOO_LARGE" $ do
+    (env, _) <- makeEnv
+    let tinyLimitCfg = defaultServerConfig {maxBodyBytes = 10}
+        app = toWaiApplicationWith tinyLimitCfg env [] testRouter
+        postReq =
+          (setPath defaultRequest "/api/v1/todos")
+            { Wai.requestMethod = "POST"
+            }
+
+    runSession
+      ( do
+          res413 <- srequest (SRequest postReq "{\"title\":\"way too long for 10 bytes\"}")
+          liftIO $ HT.statusCode (simpleStatus res413) `shouldBe` 413
+          liftIO $
+            decode @Value (simpleBody res413)
+              `shouldBe` Just
+                ( object
+                    [ "status" .= (413 :: Int)
+                    , "code" .= ("PAYLOAD_TOO_LARGE" :: Text)
+                    , "message" .= ("Request body exceeds maximum allowed size" :: Text)
+                    ]
+                )
+      )
+      app

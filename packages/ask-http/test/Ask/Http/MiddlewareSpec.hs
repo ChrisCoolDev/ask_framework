@@ -1,0 +1,107 @@
+module Ask.Http.MiddlewareSpec (spec) where
+
+import Ask.Core
+  ( Has (..)
+  , HttpError (..)
+  , LogEntry (..)
+  , LogLevel (..)
+  , Logger
+  , abortNotFound
+  , abortUnauthorized
+  , liftIO
+  , mkMemoryLogger
+  , runAskM
+  , tryHttpError
+  )
+import Ask.Http.Middleware
+import Ask.Http.Request (HttpMethod (..), emptyRequest)
+import Ask.Http.Request qualified as Req
+import Ask.Http.Response (Response (..), text, withHeader)
+import Data.Aeson (Value (..))
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Test.Hspec (Spec, describe, it, shouldBe)
+
+newtype TestEnv = TestEnv
+  { logger :: Logger
+  }
+
+instance Has Logger TestEnv where
+  getDep env = env.logger
+
+spec :: Spec
+spec = describe "Ask.Http.Middleware" $ do
+  it "executes middlewares in onion order and supports short-circuiting" $ do
+    logRef <- newIORef ([] :: [String])
+    let record step = modifyIORef' logRef (++ [step])
+        mw1 next req = do
+          liftIO (record "mw1:before")
+          res <- next req
+          liftIO (record "mw1:after")
+          pure res
+        mw2 next req = do
+          liftIO (record "mw2:before")
+          res <- next req
+          liftIO (record "mw2:after")
+          pure res
+        handler _ = do
+          liftIO (record "handler")
+          text 200 "done"
+
+    res <- runAskM () (applyMiddlewares [mw1, mw2] handler (emptyRequest GET "/"))
+    res.status `shouldBe` 200
+    events <- readIORef logRef
+    events `shouldBe` ["mw1:before", "mw2:before", "handler", "mw2:after", "mw1:after"]
+
+    -- Short-circuiting auth middleware prevents downstream handler from executing
+    logRef2 <- newIORef ([] :: [String])
+    let authGuard _ _ = abortUnauthorized "Missing token"
+        guarded = applyMiddlewares [authGuard] (\_ -> liftIO (modifyIORef' logRef2 (++ ["ran"])) >> text 200 "ok")
+    blocked <- runAskM () (tryHttpError (guarded (emptyRequest GET "/private")))
+    blocked `shouldBe` Left (HttpError 401 "UNAUTHORIZED" "Missing token" Nothing)
+    ranEvents <- readIORef logRef2
+    ranEvents `shouldBe` []
+
+  it "logs 200 and aborted 404 requests with requestLoggerMiddleware" $ do
+    (memLogger, readLogs) <- mkMemoryLogger Debug
+    let env = TestEnv {logger = memLogger}
+        okHandler = requestLoggerMiddleware (\_ -> text 200 "ok")
+        notFoundHandler = requestLoggerMiddleware (\_ -> abortNotFound "missing")
+
+    _ <- runAskM env (okHandler (emptyRequest GET "/todos"))
+    _ <- runAskM env (tryHttpError (notFoundHandler (emptyRequest GET "/nope")))
+
+    entries <- readLogs
+    length entries `shouldBe` 2
+    case entries of
+      [e1, e2] -> do
+        e1.level `shouldBe` Info
+        e1.message `shouldBe` "HTTP request"
+        lookup "method" e1.fields `shouldBe` Just (String "GET")
+        lookup "path" e1.fields `shouldBe` Just (String "/todos")
+        lookup "status" e1.fields `shouldBe` Just (Number 200)
+        lookup "status" e2.fields `shouldBe` Just (Number 404)
+      _ -> fail "expected 2 log entries"
+
+  it "handles CORS preflight OPTIONS and normal requests" $ do
+    let mw = corsMiddleware defaultCorsConfig (\_ -> text 200 "ok" >>= \r -> pure (withHeader "X-Handler" "yes" r))
+        preflightReq =
+          (emptyRequest OPTIONS "/todos")
+            { Req.headers =
+                [ ("Origin", "https://app.example.com")
+                , ("Access-Control-Request-Method", "POST")
+                ]
+            }
+    preRes <- runAskM () (mw preflightReq)
+    preRes.status `shouldBe` 204
+    lookup "Access-Control-Allow-Origin" preRes.headers `shouldBe` Just "*"
+    lookup "Access-Control-Allow-Methods" preRes.headers
+      `shouldBe` Just "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    lookup "X-Handler" preRes.headers `shouldBe` Nothing
+
+    let normalReq =
+          (emptyRequest GET "/todos")
+            {Req.headers = [("Origin", "https://app.example.com")]}
+    normRes <- runAskM () (mw normalReq)
+    normRes.status `shouldBe` 200
+    lookup "Access-Control-Allow-Origin" normRes.headers `shouldBe` Just "*"
+    lookup "X-Handler" normRes.headers `shouldBe` Just "yes"
