@@ -25,6 +25,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
 import Data.CaseInsensitive (CI)
 import Data.CaseInsensitive qualified as CI
+import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -114,6 +115,11 @@ instance FromParam String where
   parseParam = Right . T.unpack
 
 instance FromParam Int where
+  parseParam raw = case readMaybe (T.unpack raw) of
+    Just n -> Right n
+    Nothing -> Left ("expected an integer, got: " <> raw)
+
+instance FromParam Int64 where
   parseParam raw = case readMaybe (T.unpack raw) of
     Just n -> Right n
     Nothing -> Left ("expected an integer, got: " <> raw)
