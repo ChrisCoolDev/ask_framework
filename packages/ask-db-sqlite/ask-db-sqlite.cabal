@@ -7,7 +7,9 @@ build-type:    Simple
 common warnings
   default-language:   GHC2021
   default-extensions:
+    DerivingStrategies
     DuplicateRecordFields
+    GeneralizedNewtypeDeriving
     NoFieldSelectors
     OverloadedRecordDot
     OverloadedStrings
@@ -21,8 +23,12 @@ library
   hs-source-dirs:  src
   exposed-modules: Ask.Db.Sqlite
   build-depends:
+    , ask-core
     , ask-db
-    , base    >=4.18 && <5
+    , base           >=4.18    && <5
+    , bytestring     >=0.11    && <0.13
+    , direct-sqlite  >=2.3.26  && <2.4
+    , text           >=2.0     && <2.2
 
 test-suite ask-db-sqlite-test
   import:         warnings
@@ -31,6 +37,11 @@ test-suite ask-db-sqlite-test
   main-is:        Spec.hs
   ghc-options:    -threaded -rtsopts -with-rtsopts=-N
   build-depends:
+    , ask-core
+    , ask-db
     , ask-db-sqlite
     , base           >=4.18 && <5
+    , bytestring
+    , directory
     , hspec          >=2.10 && <3
+    , text

@@ -1,10 +1,224 @@
 module Main (main) where
 
-import Ask.Db.Sqlite (sqliteDriverName)
-import Test.Hspec (describe, hspec, it, shouldBe)
+import Ask.Core (Has (..), runAskM)
+import Ask.Db
+import Ask.Db.Sqlite
+import Control.Exception (SomeException, bracket, try)
+import Data.ByteString qualified as BS
+import Data.Int (Int64)
+import Data.Text (Text)
+import System.Directory (doesFileExist, getTemporaryDirectory, removeFile)
+import System.IO (hClose, openTempFile)
+import Test.Hspec (Spec, describe, hspec, it, shouldBe, shouldSatisfy)
+
+data TodoRow = TodoRow
+  { id :: !Int64
+  , title :: !Text
+  , done :: !Bool
+  , weight :: !Double
+  , note :: !(Maybe Text)
+  , payload :: !BS.ByteString
+  }
+  deriving stock (Eq, Show)
+
+instance FromSqlRow TodoRow where
+  fromSqlRow row =
+    TodoRow
+      <$> col 0 row
+      <*> col 1 row
+      <*> col 2 row
+      <*> col 3 row
+      <*> col 4 row
+      <*> col 5 row
+
+newtype DbEnv = DbEnv
+  { db :: DbHandle
+  }
+
+instance Has DbHandle DbEnv where
+  getDep env = env.db
+
+sampleMigrations :: [Migration]
+sampleMigrations =
+  [ Migration
+      { version = "002_add_items"
+      , upSql =
+          "CREATE TABLE items (\n\
+          \  id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
+          \  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n\
+          \  label TEXT NOT NULL\n\
+          \);"
+      , downSql = "DROP TABLE IF EXISTS items;"
+      }
+  , Migration
+      { version = "001_create_users"
+      , upSql =
+          "CREATE TABLE users (\n\
+          \  id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
+          \  name TEXT NOT NULL\n\
+          \);"
+      , downSql = "DROP TABLE IF EXISTS users;"
+      }
+  ]
+
+spec :: Spec
+spec = describe "Ask.Db.Sqlite" $ do
+  it "exposes the driver name" $ do
+    sqliteDriverName `shouldBe` "sqlite"
+
+  it "runs full CRUD via QueryBuilder and scalar SqlValue types" $ do
+    withSqliteDb inMemorySqliteConfig $ \db -> do
+      withDbConnection db $ \conn -> do
+        conn.execBatch
+          "CREATE TABLE todos (\n\
+          \  id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
+          \  title TEXT NOT NULL,\n\
+          \  done INTEGER NOT NULL,\n\
+          \  weight REAL NOT NULL,\n\
+          \  note TEXT,\n\
+          \  payload BLOB NOT NULL\n\
+          \);"
+
+        affected <-
+          runInsert
+            conn
+            "todos"
+            [ ("title", SqlText "Learn SQLite")
+            , ("done", SqlBool False)
+            , ("weight", SqlDouble 1.5)
+            , ("note", SqlNull)
+            , ("payload", SqlBlob "abc")
+            ]
+        affected `shouldBe` 1
+        rid <- sqliteLastInsertId conn
+        rid `shouldBe` 1
+
+        rows <-
+          runSelect @TodoRow
+            conn
+            (orderByCol "id" Asc (fromTable "todos"))
+        rows
+          `shouldBe` [ TodoRow
+                         { id = 1
+                         , title = "Learn SQLite"
+                         , done = False
+                         , weight = 1.5
+                         , note = Nothing
+                         , payload = "abc"
+                         }
+                     ]
+
+        updCount <-
+          runUpdate
+            conn
+            "todos"
+            [("done", SqlBool True), ("note", SqlText "done!")]
+            [CondEq "id" (SqlInteger rid)]
+        updCount `shouldBe` 1
+
+        rowsAfterUpdate <- runSelect @TodoRow conn (whereEq "done" True (fromTable "todos"))
+        length rowsAfterUpdate `shouldBe` 1
+        case rowsAfterUpdate of
+          [r] -> r.note `shouldBe` Just "done!"
+          _ -> fail "expected 1 updated row"
+
+        delCount <- runDelete conn "todos" [CondEq "id" (SqlInteger rid)]
+        delCount `shouldBe` 1
+        rowsAfterDelete <- runSelect @TodoRow conn (fromTable "todos")
+        rowsAfterDelete `shouldBe` []
+
+  it "commits and rolls back transactions atomically" $ do
+    withSqliteDb inMemorySqliteConfig $ \db -> do
+      withDbConnection db $ \conn ->
+        conn.execBatch "CREATE TABLE counters (id INTEGER PRIMARY KEY, val INTEGER NOT NULL);"
+
+      withDbTransaction db $ \conn -> do
+        _ <- runInsert conn "counters" [("id", SqlInteger 1), ("val", SqlInteger 10)]
+        pure ()
+
+      res <- try @SomeException $ withDbTransaction db $ \conn -> do
+        _ <- runUpdate conn "counters" [("val", SqlInteger 999)] [CondEq "id" (SqlInteger 1)]
+        _ <- runInsert conn "counters" [("id", SqlInteger 2), ("val", SqlInteger 20)]
+        fail "boom inside tx"
+
+      case res of
+        Left _ -> pure ()
+        Right _ -> fail "expected transaction failure"
+
+      rows <- withDbConnection db $ \conn ->
+        runSelect @SqlRow conn (orderByCol "id" Asc (fromTable "counters"))
+      rows `shouldBe` [[SqlInteger 1, SqlInteger 10]]
+
+  it "runs ordered idempotent migrations, enforces foreign keys, and rolls back" $ do
+    withSqliteDb inMemorySqliteConfig $ \db -> do
+      applied1 <- runMigrations db sampleMigrations
+      applied1 `shouldBe` ["001_create_users", "002_add_items"]
+
+      applied2 <- runMigrations db sampleMigrations
+      applied2 `shouldBe` []
+
+      statuses <- migrationStatus db sampleMigrations
+      statuses
+        `shouldBe` [ MigrationStatus "001_create_users" True
+                   , MigrationStatus "002_add_items" True
+                   ]
+
+      -- Foreign key enforcement: inserting item for non-existent user_id=999 must fail
+      fkErr <- try @DbError $ withDbConnection db $ \conn ->
+        runInsert conn "items" [("user_id", SqlInteger 999), ("label", SqlText "orphan")]
+      case fkErr of
+        Left (DbQueryError msg) -> msg `shouldSatisfy` (\t -> t /= "")
+        other -> fail ("expected DbQueryError from FK violation, got: " ++ show other)
+
+      -- Rollback last migration ("002_add_items")
+      rolledBack <- rollbackLastMigration db sampleMigrations
+      rolledBack `shouldBe` Just "002_add_items"
+
+      statusesAfter <- migrationStatus db sampleMigrations
+      statusesAfter
+        `shouldBe` [ MigrationStatus "001_create_users" True
+                   , MigrationStatus "002_add_items" False
+                   ]
+
+  it "integrates with AskM via Has DbHandle env helpers" $ do
+    withSqliteDb inMemorySqliteConfig $ \db -> do
+      let env = DbEnv {db = db}
+      _ <- runMigrations db (filter (\m -> m.version == "001_create_users") sampleMigrations)
+      row <- runAskM env $ do
+        _ <- dbExecute "INSERT INTO users (name) VALUES (?)" [SqlText "Alice"]
+        _ <- inTransaction $ \conn ->
+          runInsert conn "users" [("name", SqlText "Bob")]
+        dbQueryOne @SqlRow "SELECT id, name FROM users WHERE name = ?" [SqlText "Bob"]
+      row `shouldBe` Just [SqlInteger 2, SqlText "Bob"]
+
+      allUsers <- runAskM env $ dbQuery @SqlRow "SELECT id, name FROM users ORDER BY id ASC" []
+      allUsers
+        `shouldBe` [ [SqlInteger 1, SqlText "Alice"]
+                   , [SqlInteger 2, SqlText "Bob"]
+                   ]
+
+  it "opens file-backed SQLite database with WAL mode and cleans up cleanly" $ do
+    tmpDir <- getTemporaryDirectory
+    bracket
+      ( do
+          (path, h) <- openTempFile tmpDir "ask-sqlite-wal-.db"
+          hClose h
+          pure path
+      )
+      ( \path -> do
+          mapM_
+            ( \p -> do
+                exists <- doesFileExist p
+                if exists then removeFile p else pure ()
+            )
+            [path, path ++ "-wal", path ++ "-shm"]
+      )
+      ( \path -> do
+          withSqliteDb (defaultSqliteConfig path) $ \db -> do
+            mode <- withDbConnection db $ \conn ->
+              queryOne @SqlRow conn "PRAGMA journal_mode;" []
+            mode `shouldBe` Just [SqlText "wal"]
+      )
 
 main :: IO ()
-main = hspec $ do
-  describe "Ask.Db.Sqlite" $ do
-    it "exposes the driver name" $ do
-      sqliteDriverName `shouldBe` "sqlite"
+main = hspec spec
