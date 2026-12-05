@@ -26,9 +26,10 @@ library
     TodoApi.App
     TodoApi.Controllers.HealthController
     TodoApi.Controllers.TodoController
-    TodoApi.Database.Migrations
     TodoApi.Domain.Todo
+    TodoApi.Providers.AppServiceProvider
     TodoApi.Repositories.TodoRepository
+    TodoApi.Routes.Api
     TodoApi.Services.TodoService
   build-depends:
     , aeson          >=2.1  && <2.3
@@ -45,11 +46,9 @@ executable todo-api
   main-is:        Main.hs
   ghc-options:    -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-    , aeson
     , ask
-    , ask-db-sqlite
-    , base           >=4.18 && <5
-    , text
+    , base       >=4.18 && <5
+    , directory
     , todo-api
 
 test-suite todo-api-test
@@ -66,6 +65,7 @@ test-suite todo-api-test
     , ask
     , ask-db-sqlite
     , base           >=4.18 && <5
+    , directory
     , hspec          >=2.10 && <3
     , http-types
     , text

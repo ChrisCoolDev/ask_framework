@@ -4,14 +4,14 @@ An API-first, Laravel-inspired Haskell web framework built on `ReaderT` + Handle
 
 ## Monorepo Packages
 
-- `packages/ask-core`: `AskM` (`ReaderT env IO`), dependency injection (`Has` / Handles), configuration, structured logging, and HTTP exceptions (`abort`).
+- `packages/ask-core`: `AskM` (`ReaderT env IO`), IoC `Container` & `ContainerBuilder` (plus compile-time `Has`), configuration, structured logging, and HTTP exceptions (`abort`).
 - `packages/ask-validation`: Declarative `Applicative` validation collecting field errors for HTTP 422 responses.
-- `packages/ask-http`: Request/Response types, Radix Tree router, middleware pipeline, exception handler, and WAI/Warp adapter.
-- `packages/ask-db`: Database backend abstractions, connection pools, transactions, migrations, and repository helpers.
-- `packages/ask-db-sqlite`: SQLite driver implementation.
-- `packages/ask`: Umbrella facade package re-exporting `Ask.Core`, `Ask.Validation`, `Ask.Http`, and `Ask.Db`.
-- `packages/ask-cli`: `ask` CLI (`--version`, generators, migrations).
-- `examples/todo-api`: Reference CRUD API built with Ask.
+- `packages/ask-http`: Request/Response types, Radix Tree router (`apiResource`), middleware pipeline, exception handler, and WAI/Warp adapter.
+- `packages/ask-db`: Database backend abstractions, connection pools, transactions, auto-loaded `.sql` migrations, and repository helpers.
+- `packages/ask-db-sqlite`: SQLite driver implementation (`sqliteFromEnv`, `sqliteInMemory`).
+- `packages/ask`: Umbrella facade package re-exporting `Ask.Core`, `Ask.Validation`, `Ask.Http`, `Ask.Db`, and `Ask.Application` (`configureApp`, `runApp`).
+- `packages/ask-cli`: Artisan-style `ask` CLI (`new`, `make:resource` with auto-wiring, `serve`, `routes`, `sync`).
+- `examples/todo-api`: Reference CRUD API built with Ask's Laravel-style DX.
 
 ## Quickstart (Docker)
 
@@ -50,11 +50,18 @@ make run-example
 # Show CLI help
 make cli ARGS="help"
 
-# Scaffold a full resource (Domain, Repository, Service, Controller, Migration)
-make cli ARGS="make:resource Post --namespace MyApp"
-
-# Scaffold a new Ask project
+# Scaffold a new Laravel-style Ask project
 make cli ARGS="new my-api"
+
+# Scaffold & auto-wire a full resource (Domain, Repo, Service, Controller, Migration, Providers, Routes, .cabal)
+make cli ARGS="make:resource Post --dir my-api"
+
+# Inspect registered routes or run the dev server
+make cli ARGS="routes --dir my-api"
+make cli ARGS="serve --dir my-api"
+
+# Sync exposed-modules in *.cabal from src/**/*.hs
+make cli ARGS="sync --dir my-api"
 ```
 
 ## Installing & Using Ask
