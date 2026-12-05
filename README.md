@@ -34,6 +34,29 @@ make test
 make shell
 ```
 
+## Running the Reference Example (`todo-api`)
+
+```sh
+# Print registered routes
+docker compose run --rm dev cabal run -v0 todo-api -- --routes
+
+# Start the HTTP server on port 8080 (with SQLite migrations)
+make run-example
+```
+
+## Ask CLI (`ask`)
+
+```sh
+# Show CLI help
+make cli ARGS="help"
+
+# Scaffold a full resource (Domain, Repository, Service, Controller, Migration)
+make cli ARGS="make:resource Post --namespace MyApp"
+
+# Scaffold a new Ask project
+make cli ARGS="new my-api"
+```
+
 ## Contributing
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the Docker setup, branching workflow, and code standards.

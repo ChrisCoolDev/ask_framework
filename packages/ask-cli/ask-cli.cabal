@@ -7,6 +7,7 @@ build-type:    Simple
 common warnings
   default-language:   GHC2021
   default-extensions:
+    DerivingStrategies
     DuplicateRecordFields
     NoFieldSelectors
     OverloadedRecordDot
@@ -19,10 +20,19 @@ common warnings
 library
   import:          warnings
   hs-source-dirs:  src
-  exposed-modules: Ask.Cli
+  exposed-modules:
+    Ask.Cli
+    Ask.Cli.Command
+    Ask.Cli.Generator
+    Ask.Cli.Naming
+    Ask.Cli.Templates
   build-depends:
     , ask-core
-    , base      >=4.18 && <5
+    , base       >=4.18 && <5
+    , directory  >=1.3  && <1.4
+    , filepath   >=1.4  && <1.6
+    , text       >=2.0  && <2.2
+    , time       >=1.12 && <1.15
 
 executable ask
   import:         warnings
@@ -38,8 +48,15 @@ test-suite ask-cli-test
   type:           exitcode-stdio-1.0
   hs-source-dirs: test
   main-is:        Spec.hs
+  other-modules:
+    Ask.Cli.CommandSpec
+    Ask.Cli.GeneratorSpec
+    Ask.Cli.NamingSpec
   ghc-options:    -threaded -rtsopts -with-rtsopts=-N
   build-depends:
     , ask-cli
-    , base     >=4.18 && <5
-    , hspec    >=2.10 && <3
+    , base       >=4.18 && <5
+    , directory
+    , filepath
+    , hspec      >=2.10 && <3
+    , text
