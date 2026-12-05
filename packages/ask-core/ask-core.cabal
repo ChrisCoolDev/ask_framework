@@ -40,6 +40,7 @@ library
   exposed-modules:
     Ask.Core
     Ask.Core.Config
+    Ask.Core.Container
     Ask.Core.DI
     Ask.Core.Error
     Ask.Core.Logger
@@ -63,6 +64,7 @@ test-suite ask-core-test
   main-is:        Spec.hs
   other-modules:
     Ask.Core.ConfigSpec
+    Ask.Core.ContainerSpec
     Ask.Core.DISpec
     Ask.Core.ErrorSpec
     Ask.Core.LoggerSpec

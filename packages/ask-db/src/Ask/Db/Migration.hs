@@ -1,6 +1,9 @@
 module Ask.Db.Migration
   ( Migration (..)
   , MigrationStatus (..)
+  , parseMigrationSql
+  , loadMigrationsFromDir
+  , runMigrationsFromDir
   , ensureMigrationsTable
   , appliedVersions
   , migrationStatus
@@ -21,11 +24,14 @@ import Ask.Db.QueryBuilder
   )
 import Ask.Db.Types (DbError (..), SqlRow, SqlValue (..), col)
 import Control.Exception (throwIO)
-import Data.List (find, sortOn)
+import Data.List (find, sort, sortOn)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.IO qualified as TIO
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+import System.FilePath (dropExtension, takeExtension, (</>))
 
 -- | Versioned SQL migration with @up@ and @down@ scripts.
 data Migration = Migration
@@ -44,6 +50,63 @@ data MigrationStatus = MigrationStatus
 
 migrationsTable :: Text
 migrationsTable = "ask_migrations"
+
+-- | Parse a SQL migration file containing optional @-- +ask Up@ and @-- +ask Down@ sections.
+parseMigrationSql :: Text -> Text -> Either Text Migration
+parseMigrationSql ver rawContent =
+  let ls = T.lines rawContent
+      isUpMarker l = T.toLower (T.strip l) == "-- +ask up"
+      isDownMarker l = T.toLower (T.strip l) == "-- +ask down"
+      (upText, downText) =
+        if any isUpMarker ls
+          then
+            let afterUp = drop 1 (dropWhile (not . isUpMarker) ls)
+                (upLines, restAfterUp) = break isDownMarker afterUp
+                downLines = case restAfterUp of
+                  [] -> []
+                  (_ : ds) -> ds
+             in (T.strip (T.unlines upLines), T.strip (T.unlines downLines))
+          else (T.strip rawContent, "")
+   in if T.null upText
+        then Left ("Migration '" <> ver <> "' contains empty Up SQL")
+        else
+          Right
+            Migration
+              { version = ver
+              , upSql = upText
+              , downSql = downText
+              }
+
+-- | Load and parse all @.sql@ migration files from a directory, sorted by filename.
+-- Returns an empty list if the directory does not exist.
+loadMigrationsFromDir :: FilePath -> IO [Migration]
+loadMigrationsFromDir dir = do
+  exists <- doesDirectoryExist dir
+  if not exists
+    then pure []
+    else do
+      entries <- sort <$> listDirectory dir
+      let sqlFiles = filter (\f -> takeExtension f == ".sql") entries
+      fmap concat $ mapM loadOne sqlFiles
+  where
+    loadOne :: FilePath -> IO [Migration]
+    loadOne fileName = do
+      let fullPath = dir </> fileName
+      isFile <- doesFileExist fullPath
+      if not isFile
+        then pure []
+        else do
+          content <- TIO.readFile fullPath
+          let ver = T.pack (dropExtension fileName)
+          case parseMigrationSql ver content of
+            Left err -> throwIO (DbMigrationError err)
+            Right mig -> pure [mig]
+
+-- | Load @.sql@ migrations from @dir@ and execute any pending ones.
+runMigrationsFromDir :: DbHandle -> FilePath -> IO [Text]
+runMigrationsFromDir db dir = do
+  migrations <- loadMigrationsFromDir dir
+  runMigrations db migrations
 
 -- | Create the @ask_migrations@ tracking table if it does not exist.
 ensureMigrationsTable :: DbHandle -> IO ()

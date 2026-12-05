@@ -20,19 +20,23 @@ spec = describe "Ask.Cli.Command" $ do
       `shouldBe` Right
         ( CmdMakeController
             "UserController"
-            (MakeOptions {namespace = "BlogApi", targetDir = "/tmp/proj", force = False})
+            (MakeOptions {namespace = Just "BlogApi", targetDir = "/tmp/proj", force = False})
         )
 
     parseArgs ["make:service", "Post", "-n", "BlogApi", "-f"]
       `shouldBe` Right
         ( CmdMakeService
             "Post"
-            (MakeOptions {namespace = "BlogApi", targetDir = ".", force = True})
+            (MakeOptions {namespace = Just "BlogApi", targetDir = ".", force = True})
         )
 
     parseArgs ["make:repository", "Post"] `shouldBe` Right (CmdMakeRepository "Post" defaultMakeOptions)
     parseArgs ["make:migration", "create_posts"] `shouldBe` Right (CmdMakeMigration "create_posts" defaultMakeOptions)
     parseArgs ["make:resource", "Post"] `shouldBe` Right (CmdMakeResource "Post" defaultMakeOptions)
+    parseArgs ["sync", "--dir", "/tmp/proj"] `shouldBe` Right (CmdSync "/tmp/proj")
+    parseArgs ["serve"] `shouldBe` Right (CmdServe ".")
+    parseArgs ["dev", "-d", "/tmp/proj"] `shouldBe` Right (CmdServe "/tmp/proj")
+    parseArgs ["routes"] `shouldBe` Right (CmdRoutes ".")
 
   it "reports errors for missing arguments, unknown commands, and unknown flags" $ do
     parseArgs ["new"] `shouldBe` Left "Missing project name for 'new'"

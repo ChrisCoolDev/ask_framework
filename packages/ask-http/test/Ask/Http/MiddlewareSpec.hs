@@ -8,6 +8,7 @@ import Ask.Core
   , Logger
   , abortNotFound
   , abortUnauthorized
+  , abortUnprocessable
   , liftIO
   , mkMemoryLogger
   , runAskM
@@ -17,7 +18,7 @@ import Ask.Http.Middleware
 import Ask.Http.Request (HttpMethod (..), emptyRequest)
 import Ask.Http.Request qualified as Req
 import Ask.Http.Response (Response (..), text, withHeader)
-import Data.Aeson (Value (..))
+import Data.Aeson (Value (..), object)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Test.Hspec (Spec, describe, it, shouldBe)
 
@@ -105,3 +106,17 @@ spec = describe "Ask.Http.Middleware" $ do
     normRes.status `shouldBe` 200
     lookup "Access-Control-Allow-Origin" normRes.headers `shouldBe` Just "*"
     lookup "X-Handler" normRes.headers `shouldBe` Just "yes"
+
+  it "attaches CORS headers to 404 and 422 HttpError responses" $ do
+    let mw404 = corsMiddleware defaultCorsConfig (\_ -> abortNotFound "Book not found")
+        mw422 = corsMiddleware defaultCorsConfig (\_ -> abortUnprocessable "Validation failed" (object []))
+        req404 = (emptyRequest GET "/books/999") {Req.headers = [("Origin", "http://localhost:5173")]}
+        req422 = (emptyRequest POST "/books") {Req.headers = [("Origin", "http://localhost:5173")]}
+
+    res404 <- runAskM () (mw404 req404)
+    res404.status `shouldBe` 404
+    lookup "Access-Control-Allow-Origin" res404.headers `shouldBe` Just "*"
+
+    res422 <- runAskM () (mw422 req422)
+    res422.status `shouldBe` 422
+    lookup "Access-Control-Allow-Origin" res422.headers `shouldBe` Just "*"

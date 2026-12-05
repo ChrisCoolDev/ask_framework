@@ -4,6 +4,7 @@ import Ask.Cli (cliBanner)
 import Ask.Cli.CommandSpec qualified as CommandSpec
 import Ask.Cli.GeneratorSpec qualified as GeneratorSpec
 import Ask.Cli.NamingSpec qualified as NamingSpec
+import Ask.Cli.WiringSpec qualified as WiringSpec
 import Test.Hspec (describe, hspec, it, shouldBe)
 
 main :: IO ()
@@ -14,3 +15,4 @@ main = hspec $ do
   NamingSpec.spec
   CommandSpec.spec
   GeneratorSpec.spec
+  WiringSpec.spec
