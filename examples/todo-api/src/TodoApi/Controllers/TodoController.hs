@@ -4,64 +4,77 @@ module TodoApi.Controllers.TodoController
   , store
   , update
   , destroy
+  , resource
   ) where
 
 import Ask
-  ( Handler
-  , Has
+  ( AppHandler
+  , AppResource
+  , ResourceController (..)
   , abortBadRequest
   , abortNotFound
   , created
-  , inject
+  , emptyResource
   , liftIO
   , noContent
   , ok
   , orAbortNotFound
   , queryParamAs
   , requireParam
+  , resolve
   , validatedJsonBody
   )
 import Data.Int (Int64)
 import TodoApi.Domain.Todo (validateCreateTodo, validateUpdateTodo)
 import TodoApi.Services.TodoService (TodoService (..))
 
-index :: Has TodoService env => Handler env
+index :: AppHandler
 index req = case queryParamAs @Bool "completed" req of
   Left errMsg -> abortBadRequest errMsg
   Right mCompleted -> do
-    svc <- inject @TodoService
+    svc <- resolve @TodoService
     todos <- liftIO (svc.listTodos mCompleted)
     ok todos
 
-showTodo :: Has TodoService env => Handler env
+showTodo :: AppHandler
 showTodo req = do
   tid <- requireParam @Int64 "id" req
-  svc <- inject @TodoService
+  svc <- resolve @TodoService
   mTodo <- liftIO (svc.getTodo tid)
   todo <- orAbortNotFound "Todo not found" mTodo
   ok todo
 
-store :: Has TodoService env => Handler env
+store :: AppHandler
 store req = do
   payload <- validatedJsonBody validateCreateTodo req
-  svc <- inject @TodoService
+  svc <- resolve @TodoService
   todo <- liftIO (svc.createTodo payload)
   created todo
 
-update :: Has TodoService env => Handler env
+update :: AppHandler
 update req = do
   tid <- requireParam @Int64 "id" req
   payload <- validatedJsonBody validateUpdateTodo req
-  svc <- inject @TodoService
+  svc <- resolve @TodoService
   mTodo <- liftIO (svc.updateTodo tid payload)
   todo <- orAbortNotFound "Todo not found" mTodo
   ok todo
 
-destroy :: Has TodoService env => Handler env
+destroy :: AppHandler
 destroy req = do
   tid <- requireParam @Int64 "id" req
-  svc <- inject @TodoService
+  svc <- resolve @TodoService
   deleted <- liftIO (svc.deleteTodo tid)
   if deleted
     then noContent
     else abortNotFound "Todo not found"
+
+resource :: AppResource
+resource =
+  emptyResource
+    { index = Just index
+    , show = Just showTodo
+    , store = Just store
+    , update = Just update
+    , destroy = Just destroy
+    }

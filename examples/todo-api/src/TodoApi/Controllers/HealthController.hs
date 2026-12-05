@@ -2,12 +2,12 @@ module TodoApi.Controllers.HealthController
   ( index
   ) where
 
-import Ask (Handler, askVersion, ok)
+import Ask (AppHandler, askVersion, ok)
 import Ask.Db.Sqlite (sqliteDriverName)
 import Data.Aeson (object, (.=))
 import Data.Text (Text)
 
-index :: Handler env
+index :: AppHandler
 index _ =
   ok
     ( object

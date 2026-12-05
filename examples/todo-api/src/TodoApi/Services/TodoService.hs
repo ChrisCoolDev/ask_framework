@@ -1,15 +1,16 @@
 module TodoApi.Services.TodoService
   ( TodoService (..)
   , mkTodoService
+  , registerTodoService
   ) where
 
-import Ask (LogLevel (..), Logger, writeLog)
+import Ask (ContainerBuilder, DbHandle, LogLevel (..), Logger, resolveIn, singleton, writeLog)
 import Data.Aeson (Value (..))
 import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Text qualified as T
 import TodoApi.Domain.Todo (CreateTodoInput (..), Todo (..), UpdateTodoInput (..))
-import TodoApi.Repositories.TodoRepository (TodoRepository (..))
+import TodoApi.Repositories.TodoRepository (TodoRepository (..), mkSqliteTodoRepository)
 
 data TodoService = TodoService
   { listTodos :: Maybe Bool -> IO [Todo]
@@ -62,3 +63,12 @@ mkTodoService logger repo =
           else pure ()
         pure deleted
     }
+
+registerTodoService :: ContainerBuilder ()
+registerTodoService = do
+  db <- resolveIn @DbHandle
+  logger <- resolveIn @Logger
+  let repo = mkSqliteTodoRepository db
+      svc = mkTodoService logger repo
+  singleton repo
+  singleton svc

@@ -1,37 +1,45 @@
 module TodoApi.IntegrationSpec (spec) where
 
 import Ask
-  ( LogEntry (..)
+  ( AskApp (..)
+  , BootedApp (..)
+  , LogEntry (..)
   , LogLevel (..)
-  , defaultServerConfig
   , emptyConfig
   , liftIO
   , mkMemoryLogger
-  , runMigrations
+  , withBootedAppWith
   )
-import Ask.Db.Sqlite (inMemorySqliteConfig, withSqliteDb)
+import Ask.Db.Sqlite (sqliteInMemory)
 import Data.Aeson (Value (..), decode, encode, object, (.=))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Network.HTTP.Types qualified as HT
 import Network.Wai qualified as Wai
 import Network.Wai.Test (SRequest (..), SResponse (..), defaultRequest, runSession, setPath, srequest)
+import System.Directory (doesDirectoryExist)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
-import TodoApi.App (mkAppEnv, mkWaiApp)
-import TodoApi.Database.Migrations (todoMigrations)
+import TodoApi.App (app)
 import TodoApi.Domain.Todo (CreateTodoInput (..), Todo (..), UpdateTodoInput (..))
 
-spec :: Spec
-spec = describe "TodoApi E2E (WAI + SQLite)" $ do
-  it "executes full Todo CRUD lifecycle with validation, filtering, 404/400/422, CORS, and logging" $ do
-    withSqliteDb inMemorySqliteConfig $ \db -> do
-      applied <- runMigrations db todoMigrations
-      applied `shouldBe` ["001_create_todos_table"]
+resolveMigrationsDir :: IO FilePath
+resolveMigrationsDir = do
+  hasLocal <- doesDirectoryExist "migrations"
+  pure (if hasLocal then "migrations" else "examples/todo-api/migrations")
 
-      (logger, readLogs) <- mkMemoryLogger Debug
-      let env = mkAppEnv emptyConfig logger db
-          app = mkWaiApp defaultServerConfig env
-          reqWithMethod verb pathBs =
+spec :: Spec
+spec = describe "TodoApi E2E (Laravel DX + WAI + SQLite)" $ do
+  it "executes full Todo CRUD lifecycle with auto-migrations, validation, filtering, 404/400/422, CORS, and logging" $ do
+    migDir <- resolveMigrationsDir
+    let testApp =
+          app
+            { dbOpener = Just sqliteInMemory
+            , migrationsDir = Just migDir
+            }
+
+    (logger, readLogs) <- mkMemoryLogger Debug
+    withBootedAppWith testApp emptyConfig logger $ \booted -> do
+      let reqWithMethod verb pathBs =
             (setPath defaultRequest pathBs)
               { Wai.requestMethod = verb
               }
@@ -53,7 +61,7 @@ spec = describe "TodoApi E2E (WAI + SQLite)" $ do
                       ]
                   )
 
-            -- 2. Validation 422 with multiple field errors
+            -- 2. Validation 422 with multiple field errors (and CORS header on error)
             let tooLongDesc = T.replicate 501 "a"
             res422 <-
               srequest
@@ -62,6 +70,7 @@ spec = describe "TodoApi E2E (WAI + SQLite)" $ do
                     (encode (CreateTodoInput {title = " ", description = Just tooLongDesc}))
                 )
             liftIO $ HT.statusCode (simpleStatus res422) `shouldBe` 422
+            liftIO $ lookup "Access-Control-Allow-Origin" (simpleHeaders res422) `shouldBe` Just "*"
             liftIO $
               decode @Value (simpleBody res422)
                 `shouldBe` Just
@@ -163,7 +172,7 @@ spec = describe "TodoApi E2E (WAI + SQLite)" $ do
             resDelAgain <- srequest (SRequest (reqWithMethod "DELETE" "/api/v1/todos/1") "")
             liftIO $ HT.statusCode (simpleStatus resDelAgain) `shouldBe` 404
         )
-        app
+        booted.waiApp
 
       entries <- readLogs
       let httpEntries = filter (\e -> e.message == "HTTP request") entries
