@@ -1,8 +1,23 @@
 cabal-version: 3.0
 name:          ask-validation
 version:       0.1.0.0
+synopsis:      Declarative Applicative request validation for Ask
+description:
+  Applicative field validation for the Ask web framework, accumulating all
+  field errors in a single pass for HTTP 422 JSON error responses.
+homepage:      https://github.com/ChrisCoolDev/ask_framework
+bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
+license-file:  LICENSE
+author:        Chris
+maintainer:    talchrist09@gmail.com
+category:      Web
 build-type:    Simple
+
+source-repository head
+  type:     git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  subdir:   packages/ask-validation
 
 common warnings
   default-language:   GHC2021
@@ -28,7 +43,7 @@ library
     Ask.Validation.Types
   build-depends:
     , aeson       >=2.1  && <2.3
-    , ask-core
+    , ask-core    >=0.1  && <0.2
     , base        >=4.18 && <5
     , containers  >=0.6  && <0.8
     , text        >=2.0  && <2.2

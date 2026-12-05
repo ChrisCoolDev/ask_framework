@@ -1,8 +1,23 @@
 cabal-version: 3.0
 name:          ask-db
 version:       0.1.0.0
+synopsis:      Backend-agnostic database, query builder, and migration layer for Ask
+description:
+  Database abstractions, transaction handles, multi-dialect SQL query builder
+  (SQLite and PostgreSQL), and versioned migration runner for Ask.
+homepage:      https://github.com/ChrisCoolDev/ask_framework
+bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
+license-file:  LICENSE
+author:        Chris
+maintainer:    talchrist09@gmail.com
+category:      Web
 build-type:    Simple
+
+source-repository head
+  type:     git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  subdir:   packages/ask-db
 
 common warnings
   default-language:   GHC2021
@@ -28,7 +43,7 @@ library
     Ask.Db.QueryBuilder
     Ask.Db.Types
   build-depends:
-    , ask-core
+    , ask-core    >=0.1  && <0.2
     , base        >=4.18 && <5
     , bytestring  >=0.11 && <0.13
     , containers  >=0.6  && <0.8

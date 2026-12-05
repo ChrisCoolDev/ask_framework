@@ -68,6 +68,10 @@ spec = describe "Ask.Cli.Generator" $ do
       _ <- executeCommand (CmdNew "my-blog" tmpDir False)
       let root = tmpDir </> "my-blog"
       doesFileExist (root </> "my-blog.cabal") `shouldReturn` True
+      doesFileExist (root </> "cabal.project") `shouldReturn` True
+      cabalProj <- TIO.readFile (root </> "cabal.project")
+      T.isInfixOf "source-repository-package" cabalProj `shouldBe` True
+      T.isInfixOf "ChrisCoolDev/ask_framework.git" cabalProj `shouldBe` True
       doesFileExist (root </> ".env.example") `shouldReturn` True
       doesFileExist (root </> "README.md") `shouldReturn` True
       doesFileExist (root </> "app/Main.hs") `shouldReturn` True

@@ -57,6 +57,36 @@ make cli ARGS="make:resource Post --namespace MyApp"
 make cli ARGS="new my-api"
 ```
 
+## Installing & Using Ask
+
+### Install the `ask` CLI locally
+
+```sh
+git clone https://github.com/ChrisCoolDev/ask_framework.git
+cd ask_framework
+cabal install exe:ask
+```
+
+### Use Ask in an external Haskell project
+
+Projects generated with `ask new my-api` automatically include a `cabal.project` pointing at Ask's packages:
+
+```cabal
+packages: .
+
+source-repository-package
+  type: git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  tag: v0.1.0
+  subdir:
+    packages/ask-core
+    packages/ask-validation
+    packages/ask-http
+    packages/ask-db
+    packages/ask-db-sqlite
+    packages/ask
+```
+
 ## Contributing
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the Docker setup, branching workflow, and code standards.

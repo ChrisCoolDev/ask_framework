@@ -1,8 +1,23 @@
 cabal-version: 3.0
 name:          ask-cli
 version:       0.1.0.0
+synopsis:      Artisan-style scaffolding and code generation CLI for Ask
+description:
+  Command-line tool for creating new Ask API projects and generating
+  Controllers, Services, Repositories, Domains, and SQL migrations.
+homepage:      https://github.com/ChrisCoolDev/ask_framework
+bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
+license-file:  LICENSE
+author:        Chris
+maintainer:    talchrist09@gmail.com
+category:      Web
 build-type:    Simple
+
+source-repository head
+  type:     git
+  location: https://github.com/ChrisCoolDev/ask_framework.git
+  subdir:   packages/ask-cli
 
 common warnings
   default-language:   GHC2021
@@ -27,7 +42,7 @@ library
     Ask.Cli.Naming
     Ask.Cli.Templates
   build-depends:
-    , ask-core
+    , ask-core   >=0.1  && <0.2
     , base       >=4.18 && <5
     , directory  >=1.3  && <1.4
     , filepath   >=1.4  && <1.6

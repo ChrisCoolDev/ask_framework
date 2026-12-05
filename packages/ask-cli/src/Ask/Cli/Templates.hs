@@ -265,6 +265,7 @@ renderNewProjectFiles projectName =
             , "    , ask"
             , "    , ask-db-sqlite"
             , "    , base           >=4.18 && <5"
+            , "    , containers"
             , "    , text"
             , "    , wai"
             , ""
@@ -279,6 +280,23 @@ renderNewProjectFiles projectName =
             , "    , ask-db-sqlite"
             , "    , base           >=4.18 && <5"
             , "    , text"
+            ]
+        )
+      , ( "cabal.project"
+        , T.unlines
+            [ "packages: ."
+            , ""
+            , "source-repository-package"
+            , "  type: git"
+            , "  location: https://github.com/ChrisCoolDev/ask_framework.git"
+            , "  tag: v0.1.0"
+            , "  subdir:"
+            , "    packages/ask-core"
+            , "    packages/ask-validation"
+            , "    packages/ask-http"
+            , "    packages/ask-db"
+            , "    packages/ask-db-sqlite"
+            , "    packages/ask"
             ]
         )
       , ( ".env.example"
