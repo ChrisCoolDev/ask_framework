@@ -5,8 +5,12 @@ module Ask.Db.Sqlite
   , inMemorySqliteConfig
   , openSqliteDb
   , withSqliteDb
+  , sqliteFromEnv
+  , sqliteInMemory
   , sqliteLastInsertId
   ) where
+
+import Ask.Core (Config, getTextOr)
 
 import Ask.Db.Connection
   ( DbConnection (..)
@@ -149,6 +153,16 @@ openSqliteDb cfg = wrapSqlite $ do
 -- | Open a SQLite 'DbHandle', run an action, and guarantee cleanup.
 withSqliteDb :: SqliteConfig -> (DbHandle -> IO a) -> IO a
 withSqliteDb cfg = bracket (openSqliteDb cfg) closeDbHandle
+
+-- | Open a file-backed SQLite 'DbHandle' reading @DB_PATH@ from 'Config' (falling back to @defaultPath@).
+sqliteFromEnv :: FilePath -> Config -> IO DbHandle
+sqliteFromEnv defaultPath cfg =
+  let dbPath = T.unpack (getTextOr "DB_PATH" (T.pack defaultPath) cfg)
+   in openSqliteDb (defaultSqliteConfig dbPath)
+
+-- | Open an in-memory SQLite 'DbHandle' (useful for tests with 'Ask.Application').
+sqliteInMemory :: Config -> IO DbHandle
+sqliteInMemory _ = openSqliteDb inMemorySqliteConfig
 
 -- | Retrieve the rowid of the most recent @INSERT@ on the given connection.
 sqliteLastInsertId :: DbConnection -> IO Int64

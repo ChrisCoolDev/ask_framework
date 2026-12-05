@@ -103,3 +103,30 @@ spec = describe "Ask.Http.Router" $ do
                  , RouteInfo GET "/api/v1/secret"
                  , RouteInfo GET "/health"
                  ]
+
+  it "registers RESTful routes with apiResource and skips Nothing handlers" $ do
+    let fullCtrl =
+          emptyResource
+            { index = Just (\_ -> text 200 "index")
+            , store = Just (\_ -> text 201 "store")
+            , show = Just (\_ -> text 200 "show")
+            , update = Just (\_ -> text 200 "update")
+            , destroy = Just (\_ -> text 204 "")
+            }
+        readOnlyCtrl =
+          emptyResource
+            { index = Just (\_ -> text 200 "ro-index")
+            }
+        router = buildRouter $ do
+          apiResource "/books" fullCtrl
+          apiResource "/authors" readOnlyCtrl
+
+    listRoutes router
+      `shouldBe` [ RouteInfo GET "/authors"
+                 , RouteInfo GET "/books"
+                 , RouteInfo GET "/books/:id"
+                 , RouteInfo POST "/books"
+                 , RouteInfo PUT "/books/:id"
+                 , RouteInfo PATCH "/books/:id"
+                 , RouteInfo DELETE "/books/:id"
+                 ]

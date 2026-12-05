@@ -3,6 +3,14 @@ module Ask.Http.Router
   , RouteMatch (..)
   , RouteInfo (..)
   , RouteBuilder
+  , ResourceController (..)
+  , emptyResource
+  , apiResource
+  , AppHandler
+  , AppMiddleware
+  , AppRouter
+  , AppRoutes
+  , AppResource
   , emptyRouter
   , buildRouter
   , route
@@ -19,6 +27,7 @@ module Ask.Http.Router
   , listRoutes
   ) where
 
+import Ask.Core (Container)
 import Ask.Http.Middleware (Handler, Middleware, applyMiddlewares)
 import Ask.Http.Request (HttpMethod (..), splitPathSegments)
 import Data.List (nub, sort)
@@ -187,6 +196,50 @@ withMiddlewares mws inner = do
   inner
   afterInner <- getState
   putState afterInner {middlewares = saved.middlewares}
+
+-- | Laravel-style RESTful resource controller handlers.
+data ResourceController env = ResourceController
+  { index :: !(Maybe (Handler env))
+  , store :: !(Maybe (Handler env))
+  , show :: !(Maybe (Handler env))
+  , update :: !(Maybe (Handler env))
+  , destroy :: !(Maybe (Handler env))
+  }
+
+-- | Empty 'ResourceController' with all actions disabled.
+emptyResource :: ResourceController env
+emptyResource =
+  ResourceController
+    { index = Nothing
+    , store = Nothing
+    , show = Nothing
+    , update = Nothing
+    , destroy = Nothing
+    }
+
+-- | Register standard RESTful API routes under @prefixPath@ for every defined handler.
+apiResource :: Text -> ResourceController env -> RouteBuilder env ()
+apiResource prefixPath ctrl = group prefixPath $ do
+  mapM_ (get "/") ctrl.index
+  mapM_ (post "/") ctrl.store
+  mapM_ (get "/:id") ctrl.show
+  mapM_ (\h -> put "/:id" h >> patch "/:id" h) ctrl.update
+  mapM_ (delete "/:id") ctrl.destroy
+
+-- | Handler running against Ask's built-in 'Container'.
+type AppHandler = Handler Container
+
+-- | Middleware running against Ask's built-in 'Container'.
+type AppMiddleware = Middleware Container
+
+-- | Compiled router bound to Ask's built-in 'Container'.
+type AppRouter = Router Container
+
+-- | Route builder DSL bound to Ask's built-in 'Container'.
+type AppRoutes = RouteBuilder Container ()
+
+-- | RESTful resource controller bound to Ask's built-in 'Container'.
+type AppResource = ResourceController Container
 
 combineMatch :: RouteMatch env -> RouteMatch env -> RouteMatch env
 combineMatch primary fallback = case primary of

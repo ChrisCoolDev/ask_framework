@@ -8,6 +8,7 @@ module Ask.Cli.Templates
   ) where
 
 import Ask.Cli.Naming (toKebabCase, toPascalCase, toSnakeCase)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -118,7 +119,7 @@ renderRepository nsRaw baseRaw =
         , "      }"
         ]
 
--- | Render a Service Handle module.
+-- | Render a Service Handle module with a 'ContainerBuilder' registrar.
 renderService :: Text -> Text -> Text
 renderService nsRaw baseRaw =
   let ns = toPascalCase nsRaw
@@ -127,14 +128,15 @@ renderService nsRaw baseRaw =
         [ "module " <> ns <> ".Services." <> entity <> "Service"
         , "  ( " <> entity <> "Service (..)"
         , "  , mk" <> entity <> "Service"
+        , "  , register" <> entity <> "Service"
         , "  ) where"
         , ""
-        , "import Ask (LogLevel (..), Logger, writeLog)"
+        , "import Ask (ContainerBuilder, DbHandle, LogLevel (..), Logger, resolveIn, singleton, writeLog)"
         , "import Data.Aeson (Value (..))"
         , "import Data.Int (Int64)"
         , "import Data.Text qualified as T"
         , "import " <> ns <> ".Domain." <> entity <> " (Create" <> entity <> "Input (..), " <> entity <> " (..))"
-        , "import " <> ns <> ".Repositories." <> entity <> "Repository (" <> entity <> "Repository (..))"
+        , "import " <> ns <> ".Repositories." <> entity <> "Repository (" <> entity <> "Repository (..), mkSqlite" <> entity <> "Repository)"
         , ""
         , "data " <> entity <> "Service = " <> entity <> "Service"
         , "  { listItems :: IO [" <> entity <> "]"
@@ -154,9 +156,18 @@ renderService nsRaw baseRaw =
         , "        pure item"
         , "    , deleteItem = repo.deleteById"
         , "    }"
+        , ""
+        , "register" <> entity <> "Service :: ContainerBuilder ()"
+        , "register" <> entity <> "Service = do"
+        , "  db <- resolveIn @DbHandle"
+        , "  logger <- resolveIn @Logger"
+        , "  let repo = mkSqlite" <> entity <> "Repository db"
+        , "      svc  = mk" <> entity <> "Service logger repo"
+        , "  singleton repo"
+        , "  singleton svc"
         ]
 
--- | Render a Controller module using Ask's 'Handler' and 'Has' DI.
+-- | Render a Laravel-style Controller module using 'AppHandler', 'resolve', and 'apiResource'.
 renderController :: Text -> Text -> Text
 renderController nsRaw baseRaw =
   let ns = toPascalCase nsRaw
@@ -168,6 +179,7 @@ renderController nsRaw baseRaw =
         , "  , store"
         , "  , update"
         , "  , destroy"
+        , "  , resource"
         , "  ) where"
         , ""
         , "import Ask"
@@ -175,46 +187,63 @@ renderController nsRaw baseRaw =
         , "import " <> ns <> ".Domain." <> entity <> " (validateCreate" <> entity <> ")"
         , "import " <> ns <> ".Services." <> entity <> "Service (" <> entity <> "Service (..))"
         , ""
-        , "index :: Has " <> entity <> "Service env => Handler env"
+        , "index :: AppHandler"
         , "index _ = do"
-        , "  svc <- inject @" <> entity <> "Service"
+        , "  svc <- resolve @" <> entity <> "Service"
         , "  items <- liftIO svc.listItems"
         , "  ok items"
         , ""
-        , "showItem :: Has " <> entity <> "Service env => Handler env"
+        , "showItem :: AppHandler"
         , "showItem req = do"
         , "  itemId <- requireParam @Int64 \"id\" req"
-        , "  svc <- inject @" <> entity <> "Service"
+        , "  svc <- resolve @" <> entity <> "Service"
         , "  mItem <- liftIO (svc.getItem itemId)"
         , "  item <- orAbortNotFound \"" <> entity <> " not found\" mItem"
         , "  ok item"
         , ""
-        , "store :: Has " <> entity <> "Service env => Handler env"
+        , "store :: AppHandler"
         , "store req = do"
         , "  payload <- validatedJsonBody validateCreate" <> entity <> " req"
-        , "  svc <- inject @" <> entity <> "Service"
+        , "  svc <- resolve @" <> entity <> "Service"
         , "  item <- liftIO (svc.createItem payload)"
         , "  created item"
         , ""
-        , "update :: Handler env"
+        , "update :: AppHandler"
         , "update _ = abort 501 \"Not implemented\""
         , ""
-        , "destroy :: Has " <> entity <> "Service env => Handler env"
+        , "destroy :: AppHandler"
         , "destroy req = do"
         , "  itemId <- requireParam @Int64 \"id\" req"
-        , "  svc <- inject @" <> entity <> "Service"
+        , "  svc <- resolve @" <> entity <> "Service"
         , "  deleted <- liftIO (svc.deleteItem itemId)"
         , "  if deleted"
         , "    then noContent"
         , "    else abortNotFound \"" <> entity <> " not found\""
+        , ""
+        , "resource :: AppResource"
+        , "resource ="
+        , "  emptyResource"
+        , "    { index = Just index"
+        , "    , show = Just showItem"
+        , "    , store = Just store"
+        , "    , update = Just update"
+        , "    , destroy = Just destroy"
+        , "    }"
         ]
+
+deriveTableName :: Text -> Text
+deriveTableName raw =
+  let snake = toSnakeCase raw
+      withoutPrefix = fromMaybe snake (T.stripPrefix "create_" snake)
+      withoutSuffix = fromMaybe withoutPrefix (T.stripSuffix "_table" withoutPrefix)
+   in if T.null withoutSuffix then snake else withoutSuffix
 
 -- | Render a SQL migration skeleton with Up and Down sections.
 renderMigrationSql :: Text -> Text
 renderMigrationSql migName =
-  let tbl = toSnakeCase migName
+  let tbl = deriveTableName migName
    in T.unlines
-        [ "-- Migration: " <> tbl
+        [ "-- Migration: " <> toSnakeCase migName
         , ""
         , "-- +ask Up"
         , "CREATE TABLE IF NOT EXISTS \"" <> tbl <> "\" ("
@@ -259,7 +288,8 @@ renderNewProjectFiles projectName =
             , "  exposed-modules:"
             , "    " <> ns <> ".App"
             , "    " <> ns <> ".Controllers.HealthController"
-            , "    " <> ns <> ".Database.Migrations"
+            , "    " <> ns <> ".Providers.AppServiceProvider"
+            , "    " <> ns <> ".Routes.Api"
             , "  build-depends:"
             , "    , aeson"
             , "    , ask"
@@ -277,9 +307,7 @@ renderNewProjectFiles projectName =
             , "  build-depends:"
             , "    , " <> pkgName
             , "    , ask"
-            , "    , ask-db-sqlite"
             , "    , base           >=4.18 && <5"
-            , "    , text"
             ]
         )
       , ( "cabal.project"
@@ -313,90 +341,81 @@ renderNewProjectFiles projectName =
             , "Generated with Ask CLI."
             , ""
             , "```sh"
-            , "cabal run " <> pkgName
+            , "ask make:resource Book"
+            , "ask routes"
+            , "ask serve"
             , "```"
             ]
+        )
+      , ( "migrations/.gitkeep"
+        , ""
         )
       , ( "app/Main.hs"
         , T.unlines
             [ "module Main (main) where"
             , ""
-            , "import Ask"
-            , "import Ask.Db.Sqlite (defaultSqliteConfig, withSqliteDb)"
-            , "import Control.Exception (throwIO)"
-            , "import Data.Text qualified as T"
-            , "import " <> ns <> ".App (globalMiddlewares, mkAppEnv, routes)"
-            , "import " <> ns <> ".Database.Migrations (appMigrations)"
+            , "import Ask (runApp)"
+            , "import " <> ns <> ".App (app)"
             , ""
             , "main :: IO ()"
-            , "main = do"
-            , "  cfg <- loadConfig"
-            , "  appPort <- either throwIO pure (getIntOr \"APP_PORT\" 8080 cfg)"
-            , "  debugEnabled <- either throwIO pure (getBoolOr \"APP_DEBUG\" False cfg)"
-            , "  let dbPath = T.unpack (getTextOr \"DB_PATH\" \"" <> pkgName <> ".sqlite3\" cfg)"
-            , "      logger = mkStdoutLogger (if debugEnabled then Debug else Info)"
-            , "      srvCfg = defaultServerConfig {port = appPort, debugMode = debugEnabled}"
-            , "  withSqliteDb (defaultSqliteConfig dbPath) $ \\db -> do"
-            , "    _ <- runMigrations db appMigrations"
-            , "    runServerWith srvCfg (mkAppEnv cfg logger db) globalMiddlewares routes"
+            , "main = runApp app"
             ]
         )
       , ( "src/" <> nsStr <> "/App.hs"
         , T.unlines
-            [ "module " <> ns <> ".App"
-            , "  ( AppEnv (..)"
-            , "  , routes"
-            , "  , globalMiddlewares"
-            , "  , mkAppEnv"
-            , "  ) where"
+            [ "module " <> ns <> ".App (app) where"
+            , ""
+            , "import Ask"
+            , "import Ask.Db.Sqlite (sqliteFromEnv)"
+            , "import " <> ns <> ".Providers.AppServiceProvider (appProviders)"
+            , "import " <> ns <> ".Routes.Api (apiRoutes)"
+            , ""
+            , "app :: AskApp"
+            , "app = configureApp $ do"
+            , "  useAppName \"" <> ns <> "\""
+            , "  useDatabase (sqliteFromEnv \"" <> pkgName <> ".sqlite3\")"
+            , "  register appProviders"
+            , "  useRoutes apiRoutes"
+            ]
+        )
+      , ( "src/" <> nsStr <> "/Providers/AppServiceProvider.hs"
+        , T.unlines
+            [ "module " <> ns <> ".Providers.AppServiceProvider (appProviders) where"
+            , ""
+            , "import Ask (ContainerBuilder)"
+            , "-- [ask:provider-imports]"
+            , ""
+            , "appProviders :: ContainerBuilder ()"
+            , "appProviders = do"
+            , "  -- [ask:providers]"
+            , "  pure ()"
+            ]
+        )
+      , ( "src/" <> nsStr <> "/Routes/Api.hs"
+        , T.unlines
+            [ "module " <> ns <> ".Routes.Api (apiRoutes) where"
             , ""
             , "import Ask"
             , "import " <> ns <> ".Controllers.HealthController qualified as HealthController"
+            , "-- [ask:route-imports]"
             , ""
-            , "data AppEnv = AppEnv"
-            , "  { config :: !Config"
-            , "  , logger :: !Logger"
-            , "  , db :: !DbHandle"
-            , "  }"
-            , ""
-            , "instance Has Config AppEnv where getDep env = env.config"
-            , "instance Has Logger AppEnv where getDep env = env.logger"
-            , "instance Has DbHandle AppEnv where getDep env = env.db"
-            , ""
-            , "routes :: Router AppEnv"
-            , "routes = buildRouter $ do"
-            , "  group \"/api/v1\" $ do"
-            , "    get \"/health\" HealthController.index"
-            , ""
-            , "globalMiddlewares :: [Middleware AppEnv]"
-            , "globalMiddlewares = [requestLoggerMiddleware, corsMiddleware defaultCorsConfig]"
-            , ""
-            , "mkAppEnv :: Config -> Logger -> DbHandle -> AppEnv"
-            , "mkAppEnv cfg loggerHandle dbHandle ="
-            , "  AppEnv {config = cfg, logger = loggerHandle, db = dbHandle}"
+            , "apiRoutes :: AppRoutes"
+            , "apiRoutes = group \"/api/v1\" $ do"
+            , "  get \"/health\" HealthController.index"
+            , "  -- [ask:routes]"
             ]
         )
       , ( "src/" <> nsStr <> "/Controllers/HealthController.hs"
         , T.unlines
             [ "module " <> ns <> ".Controllers.HealthController (index) where"
             , ""
-            , "import Ask (Handler, askVersion, ok)"
+            , "import Ask (AppHandler, askVersion, ok)"
             , "import Data.Aeson (object, (.=))"
             , "import Data.Text (Text)"
             , ""
-            , "index :: Handler env"
+            , "index :: AppHandler"
             , "index _ ="
             , "  ok (object [\"status\" .= (\"ok\" :: Text), \"version\" .= askVersion])"
-            ]
-        )
-      , ( "src/" <> nsStr <> "/Database/Migrations.hs"
-        , T.unlines
-            [ "module " <> ns <> ".Database.Migrations (appMigrations) where"
-            , ""
-            , "import Ask (Migration)"
-            , ""
-            , "appMigrations :: [Migration]"
-            , "appMigrations = []"
             ]
         )
       ]

@@ -15,6 +15,12 @@ import Ask.Cli.Templates
   , renderRepository
   , renderService
   )
+import Ask.Cli.Wiring
+  ( ProjectInfo (..)
+  , detectProjectInfo
+  , syncCabalExposedModules
+  , wireResourceIntoProject
+  )
 import Ask.Core (askVersion)
 import Control.Exception (Exception, throwIO)
 import Control.Monad (forM_)
@@ -23,7 +29,9 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
+import System.Process (CreateProcess (..), createProcess, proc, waitForProcess)
 
 data GeneratedFile = GeneratedFile
   { path :: !FilePath
@@ -54,41 +62,50 @@ writeGeneratedFiles forceOverwrite files = do
     TIO.writeFile gf.path gf.content
   pure (map (.path) files)
 
-moduleFilePath :: MakeOptions -> String -> Text -> FilePath
-moduleFilePath opts layerFolder fileStem =
-  let nsDir = T.unpack (toPascalCase opts.namespace)
-   in opts.targetDir </> "src" </> nsDir </> layerFolder </> (T.unpack fileStem ++ ".hs")
+resolveNamespace :: MakeOptions -> IO Text
+resolveNamespace opts = case opts.namespace of
+  Just ns -> pure (toPascalCase ns)
+  Nothing -> do
+    mInfo <- detectProjectInfo opts.targetDir
+    pure $ case mInfo of
+      Just info -> info.namespace
+      Nothing -> "App"
 
-mkControllerFile :: Text -> MakeOptions -> GeneratedFile
-mkControllerFile rawName opts =
+moduleFilePath :: FilePath -> Text -> String -> Text -> FilePath
+moduleFilePath targetDir ns layerFolder fileStem =
+  let nsDir = T.unpack (toPascalCase ns)
+   in targetDir </> "src" </> nsDir </> layerFolder </> (T.unpack fileStem ++ ".hs")
+
+mkControllerFile :: Text -> Text -> MakeOptions -> GeneratedFile
+mkControllerFile ns rawName opts =
   let base = stripRoleSuffix "Controller" rawName
    in GeneratedFile
-        { path = moduleFilePath opts "Controllers" (base <> "Controller")
-        , content = renderController opts.namespace base
+        { path = moduleFilePath opts.targetDir ns "Controllers" (base <> "Controller")
+        , content = renderController ns base
         }
 
-mkServiceFile :: Text -> MakeOptions -> GeneratedFile
-mkServiceFile rawName opts =
+mkServiceFile :: Text -> Text -> MakeOptions -> GeneratedFile
+mkServiceFile ns rawName opts =
   let base = stripRoleSuffix "Service" rawName
    in GeneratedFile
-        { path = moduleFilePath opts "Services" (base <> "Service")
-        , content = renderService opts.namespace base
+        { path = moduleFilePath opts.targetDir ns "Services" (base <> "Service")
+        , content = renderService ns base
         }
 
-mkRepositoryFile :: Text -> MakeOptions -> GeneratedFile
-mkRepositoryFile rawName opts =
+mkRepositoryFile :: Text -> Text -> MakeOptions -> GeneratedFile
+mkRepositoryFile ns rawName opts =
   let base = stripRoleSuffix "Repository" rawName
    in GeneratedFile
-        { path = moduleFilePath opts "Repositories" (base <> "Repository")
-        , content = renderRepository opts.namespace base
+        { path = moduleFilePath opts.targetDir ns "Repositories" (base <> "Repository")
+        , content = renderRepository ns base
         }
 
-mkDomainFile :: Text -> MakeOptions -> GeneratedFile
-mkDomainFile rawName opts =
+mkDomainFile :: Text -> Text -> MakeOptions -> GeneratedFile
+mkDomainFile ns rawName opts =
   let base = toPascalCase rawName
    in GeneratedFile
-        { path = moduleFilePath opts "Domain" base
-        , content = renderDomain opts.namespace base
+        { path = moduleFilePath opts.targetDir ns "Domain" base
+        , content = renderDomain ns base
         }
 
 mkMigrationFile :: Text -> MakeOptions -> IO GeneratedFile
@@ -102,6 +119,27 @@ mkMigrationFile rawName opts = do
       { path = filePath
       , content = renderMigrationSql rawName
       }
+
+syncSummary :: FilePath -> IO [String]
+syncSummary targetDir = do
+  mCabal <- syncCabalExposedModules targetDir
+  pure $ case mCabal of
+    Nothing -> []
+    Just cabalPath -> ["Synced " ++ cabalPath]
+
+runCabalInDir :: FilePath -> [String] -> IO [String]
+runCabalInDir targetDir extraArgs = do
+  _ <- syncCabalExposedModules targetDir
+  mInfo <- detectProjectInfo targetDir
+  let runArgs = case mInfo of
+        Just info -> ["run", T.unpack info.packageName] ++ extraArgs
+        Nothing -> ["run"] ++ extraArgs
+      cp = (proc "cabal" runArgs) {cwd = Just targetDir}
+  (_, _, _, ph) <- createProcess cp
+  code <- waitForProcess ph
+  case code of
+    ExitSuccess -> pure []
+    ExitFailure c -> fail ("cabal " ++ unwords runArgs ++ " exited with code " ++ show c)
 
 -- | Execute a parsed CLI 'Command' and return output lines for stdout.
 executeCommand :: Command -> IO [String]
@@ -120,27 +158,43 @@ executeCommand cmd = case cmd of
     written <- writeGeneratedFiles forceFlag files
     pure (["Created Ask project in " ++ projectRoot] ++ map ("  created " ++) written)
   CmdMakeController rawName opts -> do
-    written <- writeGeneratedFiles opts.force [mkControllerFile rawName opts]
-    pure (map ("Created " ++) written)
+    ns <- resolveNamespace opts
+    written <- writeGeneratedFiles opts.force [mkControllerFile ns rawName opts]
+    synced <- syncSummary opts.targetDir
+    pure (map ("Created " ++) written <> synced)
   CmdMakeService rawName opts -> do
-    written <- writeGeneratedFiles opts.force [mkServiceFile rawName opts]
-    pure (map ("Created " ++) written)
+    ns <- resolveNamespace opts
+    written <- writeGeneratedFiles opts.force [mkServiceFile ns rawName opts]
+    synced <- syncSummary opts.targetDir
+    pure (map ("Created " ++) written <> synced)
   CmdMakeRepository rawName opts -> do
-    written <- writeGeneratedFiles opts.force [mkRepositoryFile rawName opts]
-    pure (map ("Created " ++) written)
+    ns <- resolveNamespace opts
+    written <- writeGeneratedFiles opts.force [mkRepositoryFile ns rawName opts]
+    synced <- syncSummary opts.targetDir
+    pure (map ("Created " ++) written <> synced)
   CmdMakeMigration rawName opts -> do
     migFile <- mkMigrationFile rawName opts
     written <- writeGeneratedFiles opts.force [migFile]
     pure (map ("Created " ++) written)
   CmdMakeResource rawName opts -> do
+    ns <- resolveNamespace opts
     let base = toPascalCase rawName
     migFile <- mkMigrationFile ("create_" <> toSnakeCase base <> "s_table") opts
     let files =
-          [ mkDomainFile base opts
-          , mkRepositoryFile base opts
-          , mkServiceFile base opts
-          , mkControllerFile base opts
+          [ mkDomainFile ns base opts
+          , mkRepositoryFile ns base opts
+          , mkServiceFile ns base opts
+          , mkControllerFile ns base opts
           , migFile
           ]
     written <- writeGeneratedFiles opts.force files
-    pure (map ("Created " ++) written)
+    wired <- wireResourceIntoProject opts.targetDir ns base
+    synced <- syncSummary opts.targetDir
+    pure (map ("Created " ++) written <> map ("Wired " ++) wired <> synced)
+  CmdSync targetDir -> do
+    mCabal <- syncCabalExposedModules targetDir
+    pure $ case mCabal of
+      Nothing -> ["No .cabal file found in " ++ targetDir]
+      Just cabalPath -> ["Synced " ++ cabalPath]
+  CmdServe targetDir -> runCabalInDir targetDir []
+  CmdRoutes targetDir -> runCabalInDir targetDir ["--", "--routes"]

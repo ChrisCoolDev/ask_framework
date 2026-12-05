@@ -2,6 +2,7 @@ module Main (main) where
 
 import Ask.Core (askVersion)
 import Ask.Core.ConfigSpec qualified as ConfigSpec
+import Ask.Core.ContainerSpec qualified as ContainerSpec
 import Ask.Core.DISpec qualified as DISpec
 import Ask.Core.ErrorSpec qualified as ErrorSpec
 import Ask.Core.LoggerSpec qualified as LoggerSpec
@@ -15,6 +16,7 @@ main = hspec $ do
       askVersion `shouldBe` "0.1.0.0"
   MonadSpec.spec
   DISpec.spec
+  ContainerSpec.spec
   ErrorSpec.spec
   ConfigSpec.spec
   LoggerSpec.spec

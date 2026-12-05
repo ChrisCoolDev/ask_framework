@@ -33,7 +33,7 @@ spec :: Spec
 spec = describe "Ask.Cli.Generator" $ do
   it "generates a controller without duplicating the Controller suffix and respects --force" $
     withTempDir $ \tmpDir -> do
-      let opts = MakeOptions {namespace = "BlogApi", targetDir = tmpDir, force = False}
+      let opts = MakeOptions {namespace = Just "BlogApi", targetDir = tmpDir, force = False}
       out <- executeCommand (CmdMakeController "UserController" opts)
       let expectedPath = tmpDir </> "src/BlogApi/Controllers/UserController.hs"
       out `shouldBe` ["Created " ++ expectedPath]
@@ -51,7 +51,7 @@ spec = describe "Ask.Cli.Generator" $ do
 
   it "generates a complete resource (Domain, Repository, Service, Controller, Migration)" $
     withTempDir $ \tmpDir -> do
-      let opts = MakeOptions {namespace = "BlogApi", targetDir = tmpDir, force = False}
+      let opts = MakeOptions {namespace = Just "BlogApi", targetDir = tmpDir, force = False}
       _ <- executeCommand (CmdMakeResource "Post" opts)
 
       doesFileExist (tmpDir </> "src/BlogApi/Domain/Post.hs") `shouldReturn` True
@@ -76,5 +76,8 @@ spec = describe "Ask.Cli.Generator" $ do
       doesFileExist (root </> "README.md") `shouldReturn` True
       doesFileExist (root </> "app/Main.hs") `shouldReturn` True
       doesFileExist (root </> "src/MyBlog/App.hs") `shouldReturn` True
+      doesFileExist (root </> "src/MyBlog/Providers/AppServiceProvider.hs") `shouldReturn` True
+      doesFileExist (root </> "src/MyBlog/Routes/Api.hs") `shouldReturn` True
       doesFileExist (root </> "src/MyBlog/Controllers/HealthController.hs") `shouldReturn` True
-      doesFileExist (root </> "src/MyBlog/Database/Migrations.hs") `shouldReturn` True
+      doesFileExist (root </> "migrations/.gitkeep") `shouldReturn` True
+      doesFileExist (root </> "src/MyBlog/Database/Migrations.hs") `shouldReturn` False

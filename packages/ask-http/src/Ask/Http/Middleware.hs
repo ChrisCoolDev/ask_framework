@@ -6,6 +6,7 @@ module Ask.Http.Middleware
   , CorsConfig (..)
   , defaultCorsConfig
   , corsMiddleware
+  , defaultMiddlewares
   ) where
 
 import Ask.Core
@@ -19,7 +20,7 @@ import Ask.Core
   , logInfoFields
   )
 import Ask.Http.Request (HttpMethod (..), Request (..), header, methodToByteString, methodToText)
-import Ask.Http.Response (Response (..), noContentResponse, withHeader)
+import Ask.Http.Response (Response (..), jsonResponse, noContentResponse, withHeader)
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
@@ -122,4 +123,13 @@ corsMiddleware cfg next req =
                 Nothing -> base
                 Just secs -> withHeader "Access-Control-Max-Age" (BS8.pack (show secs)) base
            in pure finalRes
-        else attachOriginHeader <$> next req
+        else do
+          res <-
+            catchHttpError
+              (next req)
+              (\httpErr -> pure (jsonResponse httpErr.status httpErr))
+          pure (attachOriginHeader res)
+
+-- | Standard middleware stack for Ask applications: request logging + default CORS.
+defaultMiddlewares :: Has Logger env => [Middleware env]
+defaultMiddlewares = [requestLoggerMiddleware, corsMiddleware defaultCorsConfig]
