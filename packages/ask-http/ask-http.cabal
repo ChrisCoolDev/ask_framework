@@ -58,6 +58,7 @@ test-suite ask-http-test
     , aeson
     , ask-core
     , ask-http
+    , ask-validation
     , base              >=4.18 && <5
     , bytestring
     , case-insensitive
