@@ -14,9 +14,11 @@ module Ask.Http.Request
   , queryParamAs
   , header
   , jsonBody
+  , validatedJsonBody
   ) where
 
 import Ask.Core (AskM, abortBadRequest)
+import Ask.Validation (Validation, ValidationErrors, validateOrAbort)
 import Data.Aeson (FromJSON)
 import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
@@ -167,3 +169,12 @@ jsonBody :: FromJSON a => Request -> AskM env a
 jsonBody req = case Aeson.eitherDecode req.body of
   Left err -> abortBadRequest ("Invalid JSON body: " <> T.pack err)
   Right val -> pure val
+
+-- | Decode the request body as JSON and validate it, aborting with HTTP 422
+-- and all field errors on failure.
+validatedJsonBody ::
+  FromJSON raw =>
+  (raw -> Validation ValidationErrors valid) ->
+  Request ->
+  AskM env valid
+validatedJsonBody validator req = jsonBody req >>= validateOrAbort . validator

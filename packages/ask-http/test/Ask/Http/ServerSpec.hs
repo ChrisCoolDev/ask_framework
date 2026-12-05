@@ -11,7 +11,8 @@ import Ask.Core
   , mkMemoryLogger
   )
 import Ask.Http.Middleware (corsMiddleware, defaultCorsConfig, requestLoggerMiddleware)
-import Ask.Http.Request (jsonBody, requireParam)
+import Ask.Http.Request (jsonBody, requireParam, validatedJsonBody)
+import Ask.Validation (Validation, ValidationErrors, email, field, minLength, minValue, notBlank)
 import Ask.Http.Response (created, ok)
 import Ask.Http.Router (Router, buildRouter, get, group, post)
 import Ask.Http.Server (ServerConfig (..), defaultServerConfig, toWaiApplicationWith)
@@ -38,6 +39,21 @@ newtype CreateTodoBody = CreateTodoBody
   }
   deriving stock (Eq, Show, Generic)
   deriving anyclass (FromJSON, ToJSON)
+
+data RegisterUserBody = RegisterUserBody
+  { name :: Text
+  , email :: Text
+  , age :: Int
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass (FromJSON, ToJSON)
+
+validateRegisterUser :: RegisterUserBody -> Validation ValidationErrors RegisterUserBody
+validateRegisterUser raw =
+  RegisterUserBody
+    <$> field "name" [notBlank, minLength 2] raw.name
+    <*> field "email" [email] raw.email
+    <*> field "age" [minValue 18] raw.age
 
 data TodoStore = TodoStore
   { findById :: Int -> IO (Maybe Todo)
@@ -85,6 +101,9 @@ testRouter = buildRouter $ do
       storeHandle <- inject @TodoStore
       todo <- liftIO (storeHandle.create payload.title)
       created todo
+    post "/users" $ \req -> do
+      validUser <- validatedJsonBody validateRegisterUser req
+      created validUser
     get "/boom" (\_ -> liftIO (ioError (userError "secret db crash")))
 
 spec :: Spec
@@ -194,6 +213,42 @@ spec = describe "Ask.Http.Server (WAI integration)" $ do
                     [ "status" .= (413 :: Int)
                     , "code" .= ("PAYLOAD_TOO_LARGE" :: Text)
                     , "message" .= ("Request body exceeds maximum allowed size" :: Text)
+                    ]
+                )
+      )
+      app
+
+  it "returns HTTP 422 with all field errors when validatedJsonBody fails" $ do
+    (env, _) <- makeEnv
+    let app = toWaiApplicationWith defaultServerConfig env [] testRouter
+        postUsersReq =
+          (setPath defaultRequest "/api/v1/users")
+            { Wai.requestMethod = "POST"
+            }
+        invalidPayload =
+          RegisterUserBody
+            { name = " "
+            , email = "bad-email"
+            , age = 15
+            }
+
+    runSession
+      ( do
+          res422 <- srequest (SRequest postUsersReq (encode invalidPayload))
+          liftIO $ HT.statusCode (simpleStatus res422) `shouldBe` 422
+          liftIO $
+            decode @Value (simpleBody res422)
+              `shouldBe` Just
+                ( object
+                    [ "status" .= (422 :: Int)
+                    , "code" .= ("UNPROCESSABLE_ENTITY" :: Text)
+                    , "message" .= ("Validation failed" :: Text)
+                    , "details"
+                        .= object
+                          [ "name" .= (["must not be blank", "must be at least 2 characters"] :: [Text])
+                          , "email" .= (["must be a valid email address"] :: [Text])
+                          , "age" .= (["must be at least 18"] :: [Text])
+                          ]
                     ]
                 )
       )
