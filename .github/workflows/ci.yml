@@ -44,4 +44,4 @@ jobs:
         run: cabal run -v0 exe:ask -- --version
 
       - name: Verify todo-api example
-        run: cabal run -v0 todo-api
+        run: cabal run -v0 todo-api -- --routes
