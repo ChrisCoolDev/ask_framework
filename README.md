@@ -33,3 +33,8 @@ make test
 # 5. Open an interactive shell inside the container
 make shell
 ```
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the Docker setup, branching workflow, and code standards.
+

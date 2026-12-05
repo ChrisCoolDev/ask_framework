@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev pkg-config
+
+      - name: Setup GHC and Cabal
+        id: setup-haskell
+        uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.12'
+
+      - name: Cache Cabal store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.setup-haskell.outputs.cabal-store }}
+          key: cabal-${{ runner.os }}-ghc-${{ steps.setup-haskell.outputs.ghc-version }}-${{ hashFiles('cabal.project', '**/*.cabal') }}
+          restore-keys: |
+            cabal-${{ runner.os }}-ghc-${{ steps.setup-haskell.outputs.ghc-version }}-
+
+      - name: Update Hackage package list
+        run: cabal update
+
+      - name: Build all packages (warnings as errors)
+        run: cabal build all --ghc-options="-Werror"
+
+      - name: Run all test suites
+        run: cabal test all --test-show-details=direct
+
+      - name: Verify CLI executable
+        run: cabal run -v0 exe:ask -- --version
+
+      - name: Verify todo-api example
+        run: cabal run -v0 todo-api
