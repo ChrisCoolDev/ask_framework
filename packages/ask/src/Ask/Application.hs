@@ -8,6 +8,14 @@ module Ask.Application
   , configureApp
   , useAppName
   , useDefaultPort
+  , useServerConfig
+  , useHost
+  , useMaxBodyBytes
+  , useRequestTimeout
+  , useGracefulShutdownTimeout
+  , useExceptionHandler
+  , useLogFormat
+  , useLogLevel
   , useMiddlewares
   , addMiddleware
   , useDatabase
@@ -29,21 +37,27 @@ import Ask.Core
   ( Config
   , Container
   , ContainerBuilder
+  , LogFormat (..)
   , LogLevel (..)
   , Logger
   , buildContainer
   , emptyContainer
   , getBoolOr
   , getIntOr
+  , getTextOr
   , loadConfig
-  , mkStdoutLogger
+  , lookupEnv
+  , parseLogFormat
+  , parseLogLevel
   , registerValue
   , resolveDepIO
+  , withFastLogger
   , writeLog
   )
 import Ask.Db (DbHandle, closeDbHandle, runMigrationsFromDir)
 import Ask.Http
-  ( Middleware
+  ( ExceptionHandler
+  , Middleware
   , RouteBuilder
   , RouteInfo (..)
   , Router
@@ -59,6 +73,7 @@ import Ask.Http
 import Control.Exception (bracket, throwIO)
 import Control.Monad (void)
 import Data.List (sortOn)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -85,6 +100,9 @@ emptyProvider providerName =
 data AskApp = AskApp
   { appName :: !Text
   , defaultPort :: !Int
+  , serverConfigModifier :: !(ServerConfig -> ServerConfig)
+  , logFormat :: !(Maybe LogFormat)
+  , logLevel :: !(Maybe LogLevel)
   , middlewares :: ![Middleware Container]
   , providers :: ![ServiceProvider]
   , appRoutes :: !(RouteBuilder Container ())
@@ -131,6 +149,9 @@ defaultAskApp =
   AskApp
     { appName = "Ask"
     , defaultPort = 8080
+    , serverConfigModifier = id
+    , logFormat = Nothing
+    , logLevel = Nothing
     , middlewares = defaultMiddlewares
     , providers = []
     , appRoutes = pure ()
@@ -147,6 +168,31 @@ useAppName n = modifyApp $ \app -> app {appName = n}
 
 useDefaultPort :: Int -> AppBuilder ()
 useDefaultPort p = modifyApp $ \app -> app {defaultPort = p}
+
+-- | Customize 'ServerConfig' directly (port, body limits, timeouts, exception handler).
+useServerConfig :: (ServerConfig -> ServerConfig) -> AppBuilder ()
+useServerConfig f = modifyApp $ \app -> app {serverConfigModifier = f . app.serverConfigModifier}
+
+useHost :: String -> AppBuilder ()
+useHost h = useServerConfig $ \cfg -> cfg {host = h}
+
+useMaxBodyBytes :: Int -> AppBuilder ()
+useMaxBodyBytes n = useServerConfig $ \cfg -> cfg {maxBodyBytes = n}
+
+useRequestTimeout :: Int -> AppBuilder ()
+useRequestTimeout secs = useServerConfig $ \cfg -> cfg {requestTimeoutSeconds = secs}
+
+useGracefulShutdownTimeout :: Int -> AppBuilder ()
+useGracefulShutdownTimeout secs = useServerConfig $ \cfg -> cfg {gracefulShutdownTimeout = secs}
+
+useExceptionHandler :: ExceptionHandler -> AppBuilder ()
+useExceptionHandler h = useServerConfig $ \cfg -> cfg {exceptionHandler = Just h}
+
+useLogFormat :: LogFormat -> AppBuilder ()
+useLogFormat fmt = modifyApp $ \app -> app {logFormat = Just fmt}
+
+useLogLevel :: LogLevel -> AppBuilder ()
+useLogLevel lvl = modifyApp $ \app -> app {logLevel = Just lvl}
 
 useMiddlewares :: [Middleware Container] -> AppBuilder ()
 useMiddlewares mws = modifyApp $ \app -> app {middlewares = mws}
@@ -201,9 +247,22 @@ printRoutes = TIO.putStr . formatRoutesTable
 -- | Boot an 'AskApp' using explicit 'Config' and 'Logger' handles, guaranteeing DB cleanup.
 withBootedAppWith :: AskApp -> Config -> Logger -> (BootedApp -> IO a) -> IO a
 withBootedAppWith app cfg logger action = do
-  appPort <- either throwIO pure (getIntOr "APP_PORT" app.defaultPort cfg)
-  debugEnabled <- either throwIO pure (getBoolOr "APP_DEBUG" False cfg)
-  let srvCfg = defaultServerConfig {port = appPort, debugMode = debugEnabled}
+  let configured = app.serverConfigModifier (defaultServerConfig {port = app.defaultPort})
+      appHost = T.unpack (getTextOr "APP_HOST" (T.pack configured.host) cfg)
+  appPort <- either throwIO pure (getIntOr "APP_PORT" configured.port cfg)
+  debugEnabled <- either throwIO pure (getBoolOr "APP_DEBUG" configured.debugMode cfg)
+  maxBody <- either throwIO pure (getIntOr "MAX_BODY_BYTES" configured.maxBodyBytes cfg)
+  reqTimeout <- either throwIO pure (getIntOr "REQUEST_TIMEOUT_SECONDS" configured.requestTimeoutSeconds cfg)
+  shutdownTimeout <- either throwIO pure (getIntOr "GRACEFUL_SHUTDOWN_TIMEOUT" configured.gracefulShutdownTimeout cfg)
+  let srvCfg =
+        configured
+          { host = appHost
+          , port = appPort
+          , debugMode = debugEnabled
+          , maxBodyBytes = maxBody
+          , requestTimeoutSeconds = reqTimeout
+          , gracefulShutdownTimeout = shutdownTimeout
+          }
       baseSeed = registerValue cfg (registerValue logger emptyContainer)
       router = compiledRouter app
       bootWithSeed seed = do
@@ -225,13 +284,18 @@ withBootedAppWith app cfg logger action = do
           Just dir -> void (runMigrationsFromDir db dir)
         bootWithSeed (registerValue db baseSeed)
 
--- | Boot an 'AskApp' by loading @.env@ / process environment and creating a stdout 'Logger'.
+-- | Boot an 'AskApp' by loading @.env@ / process environment and creating a
+-- non-blocking @fast-logger@ stdout 'Logger' (flushed cleanly on exit).
 withBootedApp :: AskApp -> (BootedApp -> IO a) -> IO a
 withBootedApp app action = do
   cfg <- loadConfig
-  debugEnabled <- either throwIO pure (getBoolOr "APP_DEBUG" False cfg)
-  let logger = mkStdoutLogger (if debugEnabled then Debug else Info)
-  withBootedAppWith app cfg logger action
+  let baseDebug = (app.serverConfigModifier defaultServerConfig).debugMode
+  debugEnabled <- either throwIO pure (getBoolOr "APP_DEBUG" baseDebug cfg)
+  let resolvedFormat = maybe (fromMaybe LogText app.logFormat) parseLogFormat (lookupEnv "LOG_FORMAT" cfg)
+      fallbackLevel = fromMaybe (if debugEnabled then Debug else Info) app.logLevel
+      resolvedLevel = fromMaybe fallbackLevel (lookupEnv "LOG_LEVEL" cfg >>= parseLogLevel)
+  withFastLogger resolvedFormat resolvedLevel $ \logger ->
+    withBootedAppWith app cfg logger action
 
 -- | Standard application entrypoint: supports @--routes@ inspection or runs Warp.
 runApp :: AskApp -> IO ()

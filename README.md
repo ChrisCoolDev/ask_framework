@@ -57,9 +57,11 @@ make cli ARGS="new my-api"
 # Scaffold & auto-wire a full resource (Domain, Repo, Service, Controller, Migration, Providers, Routes, .cabal)
 make cli ARGS="make:resource Post --dir my-api"
 
-# Inspect registered routes or run the dev server
+# Inspect registered routes or run the dev / release server
 make cli ARGS="routes --dir my-api"
-make cli ARGS="serve --dir my-api"
+make cli ARGS="dev --dir my-api"
+make cli ARGS="build --release --dir my-api"
+make cli ARGS="serve --release --dir my-api"
 
 # Sync exposed-modules in *.cabal from src/**/*.hs
 make cli ARGS="sync --dir my-api"

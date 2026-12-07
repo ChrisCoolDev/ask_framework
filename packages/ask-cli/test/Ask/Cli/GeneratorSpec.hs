@@ -55,7 +55,12 @@ spec = describe "Ask.Cli.Generator" $ do
       _ <- executeCommand (CmdMakeResource "Post" opts)
 
       doesFileExist (tmpDir </> "src/BlogApi/Domain/Post.hs") `shouldReturn` True
+      domainTxt <- TIO.readFile (tmpDir </> "src/BlogApi/Domain/Post.hs")
+      T.isInfixOf "genericToEncoding defaultOptions" domainTxt `shouldBe` True
       doesFileExist (tmpDir </> "src/BlogApi/Repositories/PostRepository.hs") `shouldReturn` True
+      repoTxt <- TIO.readFile (tmpDir </> "src/BlogApi/Repositories/PostRepository.hs")
+      T.isInfixOf "runInsertReturningId" repoTxt `shouldBe` True
+      T.isInfixOf "sqliteLastInsertId" repoTxt `shouldBe` False
       doesFileExist (tmpDir </> "src/BlogApi/Services/PostService.hs") `shouldReturn` True
       doesFileExist (tmpDir </> "src/BlogApi/Controllers/PostController.hs") `shouldReturn` True
 
@@ -72,6 +77,7 @@ spec = describe "Ask.Cli.Generator" $ do
       cabalProj <- TIO.readFile (root </> "cabal.project")
       T.isInfixOf "source-repository-package" cabalProj `shouldBe` True
       T.isInfixOf "ChrisCoolDev/ask_framework.git" cabalProj `shouldBe` True
+      T.isInfixOf "packages/ask-db-postgres" cabalProj `shouldBe` True
       doesFileExist (root </> ".gitignore") `shouldReturn` True
       gitignoreTxt <- TIO.readFile (root </> ".gitignore")
       T.isInfixOf "dist-newstyle/" gitignoreTxt `shouldBe` True
