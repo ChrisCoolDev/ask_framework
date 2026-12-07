@@ -72,6 +72,11 @@ spec = describe "Ask.Cli.Generator" $ do
       cabalProj <- TIO.readFile (root </> "cabal.project")
       T.isInfixOf "source-repository-package" cabalProj `shouldBe` True
       T.isInfixOf "ChrisCoolDev/ask_framework.git" cabalProj `shouldBe` True
+      doesFileExist (root </> ".gitignore") `shouldReturn` True
+      gitignoreTxt <- TIO.readFile (root </> ".gitignore")
+      T.isInfixOf "dist-newstyle/" gitignoreTxt `shouldBe` True
+      T.isInfixOf "*.sqlite3" gitignoreTxt `shouldBe` True
+      T.isInfixOf ".env" gitignoreTxt `shouldBe` True
       doesFileExist (root </> ".env.example") `shouldReturn` True
       doesFileExist (root </> "README.md") `shouldReturn` True
       doesFileExist (root </> "app/Main.hs") `shouldReturn` True
