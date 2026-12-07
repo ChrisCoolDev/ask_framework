@@ -1,14 +1,22 @@
 module Ask.Http.Response
-  ( Response (..)
+  ( ResponseStreamBody (..)
+  , Response (..)
   , emptyResponse
   , noContentResponse
   , jsonResponse
   , textResponse
+  , streamResponse
+  , sseResponse
+  , fileResponse
+  , fileRangeResponse
   , json
   , ok
   , created
   , text
   , noContent
+  , stream
+  , sse
+  , sendFile
   , withHeader
   , withStatus
   , withContentType
@@ -22,12 +30,36 @@ import Data.ByteString.Lazy qualified as BSL
 import Data.CaseInsensitive (CI)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
+import Network.Wai qualified as Wai
+
+-- | Streaming or zero-copy file response payload.
+data ResponseStreamBody
+  = StreamChunks !((BS.ByteString -> IO ()) -> IO () -> IO ())
+  | StreamFile !FilePath !(Maybe Wai.FilePart)
+
+instance Show ResponseStreamBody where
+  show (StreamChunks _) = "StreamChunks <writer>"
+  show (StreamFile path mPart) = "StreamFile " ++ show path ++ " " ++ show mPart
+
+instance Eq ResponseStreamBody where
+  StreamFile p1 m1 == StreamFile p2 m2 =
+    p1 == p2 && eqMaybeFilePart m1 m2
+  _ == _ = False
+
+eqMaybeFilePart :: Maybe Wai.FilePart -> Maybe Wai.FilePart -> Bool
+eqMaybeFilePart Nothing Nothing = True
+eqMaybeFilePart (Just a) (Just b) =
+  Wai.filePartOffset a == Wai.filePartOffset b
+    && Wai.filePartByteCount a == Wai.filePartByteCount b
+    && Wai.filePartFileSize a == Wai.filePartFileSize b
+eqMaybeFilePart _ _ = False
 
 -- | HTTP response produced by Ask handlers and middlewares.
 data Response = Response
   { status :: !Int
   , headers :: ![(CI BS.ByteString, BS.ByteString)]
   , body :: !BSL.ByteString
+  , streamBody :: !(Maybe ResponseStreamBody)
   }
   deriving stock (Eq, Show)
 
@@ -38,6 +70,7 @@ emptyResponse code =
     { status = code
     , headers = []
     , body = BSL.empty
+    , streamBody = Nothing
     }
 
 -- | Build a 204 No Content response.
@@ -51,6 +84,7 @@ jsonResponse code payload =
     { status = code
     , headers = [("Content-Type", "application/json; charset=utf-8")]
     , body = Aeson.encode payload
+    , streamBody = Nothing
     }
 
 -- | Build a plain text response with @Content-Type: text/plain; charset=utf-8@.
@@ -60,6 +94,59 @@ textResponse code content =
     { status = code
     , headers = [("Content-Type", "text/plain; charset=utf-8")]
     , body = BSL.fromStrict (TE.encodeUtf8 content)
+    , streamBody = Nothing
+    }
+
+-- | Build a chunked streaming response backed by WAI @responseStream@.
+streamResponse ::
+  Int ->
+  BS.ByteString ->
+  ((BS.ByteString -> IO ()) -> IO () -> IO ()) ->
+  Response
+streamResponse code contentType writer =
+  Response
+    { status = code
+    , headers = [("Content-Type", contentType)]
+    , body = BSL.empty
+    , streamBody = Just (StreamChunks writer)
+    }
+
+-- | Build a Server-Sent Events (SSE) streaming response.
+sseResponse :: ((Text -> IO ()) -> IO () -> IO ()) -> Response
+sseResponse writer =
+  Response
+    { status = 200
+    , headers =
+        [ ("Content-Type", "text/event-stream; charset=utf-8")
+        , ("Cache-Control", "no-cache")
+        , ("Connection", "keep-alive")
+        ]
+    , body = BSL.empty
+    , streamBody =
+        Just
+          ( StreamChunks $ \writeChunk flush ->
+              writer (\txt -> writeChunk (TE.encodeUtf8 txt) >> flush) flush
+          )
+    }
+
+-- | Build a zero-copy file response backed by WAI @responseFile@.
+fileResponse :: Int -> BS.ByteString -> FilePath -> Response
+fileResponse code contentType path =
+  Response
+    { status = code
+    , headers = [("Content-Type", contentType)]
+    , body = BSL.empty
+    , streamBody = Just (StreamFile path Nothing)
+    }
+
+-- | Build a partial/ranged file response backed by WAI @responseFile@.
+fileRangeResponse :: Int -> BS.ByteString -> FilePath -> Wai.FilePart -> Response
+fileRangeResponse code contentType path part =
+  Response
+    { status = code
+    , headers = [("Content-Type", contentType)]
+    , body = BSL.empty
+    , streamBody = Just (StreamFile path (Just part))
     }
 
 -- | Return a JSON response inside 'AskM'.
@@ -81,6 +168,22 @@ text code content = pure (textResponse code content)
 -- | Return a 204 No Content response inside 'AskM'.
 noContent :: AskM env Response
 noContent = pure noContentResponse
+
+-- | Return a chunked streaming response inside 'AskM'.
+stream ::
+  Int ->
+  BS.ByteString ->
+  ((BS.ByteString -> IO ()) -> IO () -> IO ()) ->
+  AskM env Response
+stream code contentType writer = pure (streamResponse code contentType writer)
+
+-- | Return an SSE streaming response inside 'AskM'.
+sse :: ((Text -> IO ()) -> IO () -> IO ()) -> AskM env Response
+sse writer = pure (sseResponse writer)
+
+-- | Return a 200 OK file response inside 'AskM'.
+sendFile :: BS.ByteString -> FilePath -> AskM env Response
+sendFile contentType path = pure (fileResponse 200 contentType path)
 
 -- | Set or replace a case-insensitive header on a 'Response'.
 withHeader :: CI BS.ByteString -> BS.ByteString -> Response -> Response

@@ -5,6 +5,7 @@ module Ask.Http.Server
   , defaultServerConfig
   , warpSettingsFromConfig
   , fromWaiRequest
+  , fromWaiRequestLazy
   , toWaiResponse
   , toWaiApplicationWith
   , toWaiApplication
@@ -16,17 +17,20 @@ import Ask.Core (HttpError (..), abortNotFound, mkHttpError, runAskM)
 import Ask.Http.ExceptionHandler (ExceptionHandler, defaultExceptionHandler)
 import Ask.Http.Middleware (Middleware, applyMiddlewares)
 import Ask.Http.Request
-  ( Request (..)
+  ( BodyStream (..)
+  , Request (..)
   , emptyAttributes
   , methodFromByteString
   , methodToText
+  , readBodyBounded
   )
-import Ask.Http.Response (Response (..), jsonResponse, withHeader)
+import Ask.Http.Response (Response (..), ResponseStreamBody (..), jsonResponse, withHeader)
 import Ask.Http.Router (RouteMatch (..), Router, matchRoute)
 import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
 import Data.Bifunctor (bimap)
-import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as BSB
 import Data.ByteString.Lazy qualified as BSL
+import Data.IORef (newIORef)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
@@ -84,29 +88,20 @@ warpSettingsFromConfig cfg =
         Warp.setGracefulShutdownTimeout (Just cfg.gracefulShutdownTimeout) $
           Warp.setInstallShutdownHandler installShutdownSignals Warp.defaultSettings
 
-readBodyBounded :: Int -> IO BS.ByteString -> IO (Either HttpError BSL.ByteString)
-readBodyBounded limit nextChunk = go 0 []
-  where
-    go total chunks = do
-      chunk <- nextChunk
-      if BS.null chunk
-        then pure (Right (BSL.fromChunks (reverse chunks)))
-        else
-          let newTotal = total + BS.length chunk
-           in if newTotal > limit
-                then
-                  pure
-                    ( Left
-                        ( mkHttpError
-                            413
-                            "PAYLOAD_TOO_LARGE"
-                            "Request body exceeds maximum allowed size"
-                            Nothing
-                        )
-                    )
-                else go newTotal (chunk : chunks)
+mkRequestMeta :: Wai.Request -> (T.Text, [T.Text], Map.Map T.Text (Maybe T.Text))
+mkRequestMeta waiReq =
+  let segs = filter (not . T.null) (Wai.pathInfo waiReq)
+      normalizedPath = "/" <> T.intercalate "/" segs
+      qParams =
+        Map.fromList
+          ( map
+              (bimap TE.decodeUtf8Lenient (fmap TE.decodeUtf8Lenient))
+              (Wai.queryString waiReq)
+          )
+   in (normalizedPath, segs, qParams)
 
--- | Convert a WAI 'Wai.Request' into an Ask 'Request', enforcing a body size limit.
+-- | Convert a WAI 'Wai.Request' into an Ask 'Request', eagerly reading the body
+-- up to @maxBytes@.
 fromWaiRequest :: Int -> Wai.Request -> IO (Either HttpError Request)
 fromWaiRequest maxBytes waiReq = do
   let rawVerb = Wai.requestMethod waiReq
@@ -126,14 +121,7 @@ fromWaiRequest maxBytes waiReq = do
       case bodyRes of
         Left err -> pure (Left err)
         Right bodyBytes ->
-          let segs = filter (not . T.null) (Wai.pathInfo waiReq)
-              normalizedPath = "/" <> T.intercalate "/" segs
-              qParams =
-                Map.fromList
-                  ( map
-                      (bimap TE.decodeUtf8Lenient (fmap TE.decodeUtf8Lenient))
-                      (Wai.queryString waiReq)
-                  )
+          let (normalizedPath, segs, qParams) = mkRequestMeta waiReq
            in pure
                 ( Right
                     Request
@@ -145,14 +133,65 @@ fromWaiRequest maxBytes waiReq = do
                       , queryParams = qParams
                       , routeParams = Map.empty
                       , body = bodyBytes
+                      , bodySource = Nothing
                       , attributes = emptyAttributes
                       }
                 )
 
--- | Convert an Ask 'Response' into a WAI 'Wai.Response'.
+-- | Convert a WAI 'Wai.Request' into an Ask 'Request' lazily without reading
+-- any body bytes upfront, allowing routing, auth, and streaming handlers to
+-- inspect headers or stream large payloads in O(1) memory.
+fromWaiRequestLazy :: Int -> Wai.Request -> IO (Either HttpError Request)
+fromWaiRequestLazy maxBytes waiReq = do
+  let rawVerb = Wai.requestMethod waiReq
+  case methodFromByteString rawVerb of
+    Nothing ->
+      pure
+        ( Left
+            ( mkHttpError
+                405
+                "METHOD_NOT_ALLOWED"
+                "Unsupported HTTP method"
+                Nothing
+            )
+        )
+    Just m -> do
+      consumedRef <- newIORef Nothing
+      let (normalizedPath, segs, qParams) = mkRequestMeta waiReq
+          stream =
+            BodyStream
+              { nextChunk = Wai.getRequestBodyChunk waiReq
+              , maxBytes = maxBytes
+              , consumedRef = consumedRef
+              }
+      pure
+        ( Right
+            Request
+              { method = m
+              , rawMethod = rawVerb
+              , path = normalizedPath
+              , pathSegments = segs
+              , headers = Wai.requestHeaders waiReq
+              , queryParams = qParams
+              , routeParams = Map.empty
+              , body = BSL.empty
+              , bodySource = Just stream
+              , attributes = emptyAttributes
+              }
+        )
+
+-- | Convert an Ask 'Response' into a WAI 'Wai.Response' (supporting buffered,
+-- streaming, SSE, and zero-copy file responses).
 toWaiResponse :: Response -> Wai.Response
 toWaiResponse res =
-  Wai.responseLBS (HT.mkStatus res.status "") res.headers res.body
+  let statusCode = HT.mkStatus res.status ""
+   in case res.streamBody of
+        Nothing -> Wai.responseLBS statusCode res.headers res.body
+        Just (StreamChunks writer) ->
+          Wai.responseStream statusCode res.headers $ \writeBuilder flush ->
+            writer (writeBuilder . BSB.byteString) flush
+        Just (StreamFile path mPart) ->
+          Wai.responseFile statusCode res.headers path mPart
 
 -- | Build a WAI 'Wai.Application' from Ask config, environment, global
 -- middlewares, and router.
@@ -164,7 +203,7 @@ toWaiApplicationWith ::
   Wai.Application
 toWaiApplicationWith cfg env globalMiddlewares router waiReq respond = do
   let exHandler = fromMaybe (defaultExceptionHandler cfg.debugMode) cfg.exceptionHandler
-  reqOrErr <- fromWaiRequest cfg.maxBodyBytes waiReq
+  reqOrErr <- fromWaiRequestLazy cfg.maxBodyBytes waiReq
   askRes <- case reqOrErr of
     Left httpErr -> pure (jsonResponse httpErr.status httpErr)
     Right req -> do

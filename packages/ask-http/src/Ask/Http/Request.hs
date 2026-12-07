@@ -7,6 +7,7 @@ module Ask.Http.Request
   , methodToByteString
   , RequestAttributes
   , emptyAttributes
+  , BodyStream (..)
   , Request (..)
   , splitPathSegments
   , emptyRequest
@@ -15,6 +16,12 @@ module Ask.Http.Request
   , requireAttribute
   , deleteAttribute
   , bearerToken
+  , readBodyBounded
+  , readBody
+  , readBodyWithLimit
+  , streamBody
+  , streamBodyWithLimit
+  , saveBodyToFile
   , FromParam (..)
   , routeParam
   , param
@@ -30,12 +37,17 @@ module Ask.Http.Request
 
 import Ask.Core
   ( AskM
+  , HttpError (..)
   , PageRequest
   , PaginationConfig
   , abortBadRequest
   , abortUnauthorized
+  , abortWith
   , defaultPaginationConfig
+  , liftIO
+  , mkHttpError
   , mkPageRequest
+  , withRunInIO
   )
 import Ask.Validation (Validation, ValidationErrors, validateOrAbort)
 import Data.Aeson (FromJSON)
@@ -45,6 +57,7 @@ import Data.ByteString.Lazy qualified as BSL
 import Data.CaseInsensitive (CI)
 import Data.CaseInsensitive qualified as CI
 import Data.Dynamic (Dynamic, fromDynamic, toDyn)
+import Data.IORef (IORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -53,6 +66,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Typeable (TypeRep, Typeable, typeRep)
+import System.IO (IOMode (WriteMode), withBinaryFile)
 import Text.Read (readMaybe)
 
 -- | Supported HTTP methods in Ask routing.
@@ -103,6 +117,16 @@ instance Show RequestAttributes where
 emptyAttributes :: RequestAttributes
 emptyAttributes = RequestAttributes Map.empty
 
+-- | Lazy/streaming WAI body reader paired with a default size limit and cache.
+data BodyStream = BodyStream
+  { nextChunk :: !(IO BS.ByteString)
+  , maxBytes :: !Int
+  , consumedRef :: !(IORef (Maybe BSL.ByteString))
+  }
+
+instance Show BodyStream where
+  show s = "BodyStream {maxBytes = " ++ show s.maxBytes ++ "}"
+
 -- | Normalized HTTP request passed through Ask middlewares and handlers.
 data Request = Request
   { method :: !HttpMethod
@@ -113,6 +137,7 @@ data Request = Request
   , queryParams :: !(Map Text (Maybe Text))
   , routeParams :: !(Map Text Text)
   , body :: !BSL.ByteString
+  , bodySource :: !(Maybe BodyStream)
   , attributes :: !RequestAttributes
   }
 
@@ -130,6 +155,8 @@ instance Show Request where
       ++ show req.routeParams
       ++ ", body = "
       ++ show req.body
+      ++ ", bodySource = "
+      ++ show req.bodySource
       ++ ", attributes = "
       ++ show req.attributes
       ++ "}"
@@ -152,6 +179,7 @@ emptyRequest m rawPath =
         , queryParams = Map.empty
         , routeParams = Map.empty
         , body = BSL.empty
+        , bodySource = Nothing
         , attributes = emptyAttributes
         }
 
@@ -192,6 +220,115 @@ bearerToken req = do
       let tok = T.strip (T.drop 7 stripped)
        in if T.null tok then Nothing else Just tok
     else Nothing
+
+payloadTooLargeError :: HttpError
+payloadTooLargeError =
+  mkHttpError
+    413
+    "PAYLOAD_TOO_LARGE"
+    "Request body exceeds maximum allowed size"
+    Nothing
+
+-- | Read chunks from an 'IO BS.ByteString' source up to @limit@ bytes.
+readBodyBounded :: Int -> IO BS.ByteString -> IO (Either HttpError BSL.ByteString)
+readBodyBounded limit nextChunkFn = go 0 []
+  where
+    go total chunks = do
+      chunk <- nextChunkFn
+      if BS.null chunk
+        then pure (Right (BSL.fromChunks (reverse chunks)))
+        else
+          let newTotal = total + BS.length chunk
+           in if newTotal > limit
+                then pure (Left payloadTooLargeError)
+                else go newTotal (chunk : chunks)
+
+-- | Materialize the request body lazily (buffering at most the configured limit),
+-- caching the result so repeated calls in middlewares/handlers succeed.
+readBody :: Request -> AskM env BSL.ByteString
+readBody req = case req.bodySource of
+  Nothing -> pure req.body
+  Just stream -> readBodyWithLimit stream.maxBytes req
+
+-- | Materialize the request body with an explicit per-route byte limit.
+readBodyWithLimit :: Int -> Request -> AskM env BSL.ByteString
+readBodyWithLimit limit req = case req.bodySource of
+  Nothing ->
+    if BSL.length req.body > fromIntegral limit
+      then abortWith payloadTooLargeError
+      else pure req.body
+  Just stream -> do
+    mCached <- liftIO (readIORef stream.consumedRef)
+    case mCached of
+      Just cached ->
+        if BSL.length cached > fromIntegral limit
+          then abortWith payloadTooLargeError
+          else pure cached
+      Nothing -> do
+        res <- liftIO (readBodyBounded limit stream.nextChunk)
+        case res of
+          Left err -> abortWith err
+          Right bs -> do
+            liftIO (writeIORef stream.consumedRef (Just bs))
+            pure bs
+
+-- | Stream the request body in O(1) memory, enforcing the server's configured
+-- 'maxBodyBytes' limit when backed by a lazy WAI stream.
+streamBody :: Request -> (BS.ByteString -> IO ()) -> AskM env Int64
+streamBody req sink = case req.bodySource of
+  Nothing -> streamBodyWithLimit Nothing req sink
+  Just stream -> streamBodyWithLimit (Just (fromIntegral stream.maxBytes)) req sink
+
+-- | Stream the request body chunk-by-chunk in O(1) memory with an optional byte limit
+-- ('Nothing' allows arbitrarily large uploads without buffering in RAM).
+streamBodyWithLimit :: Maybe Int64 -> Request -> (BS.ByteString -> IO ()) -> AskM env Int64
+streamBodyWithLimit mLimit req sink = case req.bodySource of
+  Nothing -> streamPureChunks (BSL.toChunks req.body)
+  Just stream -> do
+    mCached <- liftIO (readIORef stream.consumedRef)
+    case mCached of
+      Just cached -> streamPureChunks (BSL.toChunks cached)
+      Nothing -> do
+        res <- liftIO (goStream 0 stream.nextChunk)
+        case res of
+          Left err -> abortWith err
+          Right total -> pure total
+  where
+    exceeds total = case mLimit of
+      Nothing -> False
+      Just limit -> total > limit
+
+    streamPureChunks chunks = do
+      res <- liftIO (goList 0 chunks)
+      case res of
+        Left err -> abortWith err
+        Right total -> pure total
+
+    goList total [] = pure (Right total)
+    goList total (c : cs)
+      | BS.null c = goList total cs
+      | otherwise =
+          let nextTotal = total + fromIntegral (BS.length c)
+           in if exceeds nextTotal
+                then pure (Left payloadTooLargeError)
+                else sink c >> goList nextTotal cs
+
+    goStream total nextChunkFn = do
+      chunk <- nextChunkFn
+      if BS.null chunk
+        then pure (Right total)
+        else
+          let nextTotal = total + fromIntegral (BS.length chunk)
+           in if exceeds nextTotal
+                then pure (Left payloadTooLargeError)
+                else sink chunk >> goStream nextTotal nextChunkFn
+
+-- | Stream the request body directly to a file in constant memory, returning bytes written.
+saveBodyToFile :: Maybe Int64 -> FilePath -> Request -> AskM env Int64
+saveBodyToFile mLimit destPath req =
+  withRunInIO $ \runInIO ->
+    withBinaryFile destPath WriteMode $ \h ->
+      runInIO (streamBodyWithLimit mLimit req (BS.hPut h))
 
 -- | Typeclass for parsing route/query parameters from 'Text'.
 class FromParam a where
@@ -278,9 +415,11 @@ header name req = TE.decodeUtf8Lenient <$> lookup name req.headers
 
 -- | Decode the request body as JSON inside 'AskM', aborting with 400 if invalid.
 jsonBody :: FromJSON a => Request -> AskM env a
-jsonBody req = case Aeson.eitherDecode req.body of
-  Left err -> abortBadRequest ("Invalid JSON body: " <> T.pack err)
-  Right val -> pure val
+jsonBody req = do
+  rawBody <- readBody req
+  case Aeson.eitherDecode rawBody of
+    Left err -> abortBadRequest ("Invalid JSON body: " <> T.pack err)
+    Right val -> pure val
 
 -- | Decode the request body as JSON and validate it, aborting with HTTP 422
 -- and all field errors on failure.

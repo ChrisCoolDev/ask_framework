@@ -81,6 +81,8 @@ test-suite ask-http-test
     , bytestring
     , case-insensitive
     , containers
+    , directory
+    , filepath
     , hspec             >=2.10 && <3
     , http-types
     , text
