@@ -1,6 +1,8 @@
 module Ask.Cli.Command
   ( MakeOptions (..)
   , defaultMakeOptions
+  , BuildOptions (..)
+  , defaultBuildOptions
   , Command (..)
   , parseArgs
   , usageText
@@ -26,6 +28,19 @@ defaultMakeOptions =
     , force = False
     }
 
+data BuildOptions = BuildOptions
+  { targetDir :: !FilePath
+  , release :: !Bool
+  }
+  deriving stock (Eq, Show)
+
+defaultBuildOptions :: BuildOptions
+defaultBuildOptions =
+  BuildOptions
+    { targetDir = "."
+    , release = False
+    }
+
 data Command
   = CmdVersion
   | CmdHelp
@@ -36,7 +51,9 @@ data Command
   | CmdMakeMigration !Text !MakeOptions
   | CmdMakeResource !Text !MakeOptions
   | CmdSync !FilePath
-  | CmdServe !FilePath
+  | CmdDev !FilePath
+  | CmdServe !FilePath !Bool
+  | CmdBuild !BuildOptions
   | CmdRoutes !FilePath
   deriving stock (Eq, Show)
 
@@ -54,7 +71,9 @@ usageText =
     , "  make:service <name>       Generate a Service module & sync .cabal"
     , "  make:repository <name>    Generate a Repository module & sync .cabal"
     , "  make:migration <name>     Generate a timestamped SQL migration file"
-    , "  serve                     Sync .cabal modules and run the application server (alias: dev)"
+    , "  dev                       Sync .cabal modules and run fast dev server (-O0)"
+    , "  serve                     Sync .cabal modules and run the server (add --release for -O2)"
+    , "  build                     Sync .cabal modules and compile (add --release for -O2)"
     , "  routes                    Sync .cabal modules and print registered HTTP routes"
     , "  sync                      Sync exposed-modules in *.cabal from src/**/*.hs"
     , "  --version, -v             Print the Ask CLI version"
@@ -64,6 +83,7 @@ usageText =
     , "  --namespace, -n <Name>    Override auto-detected Haskell module namespace"
     , "  --dir, -d <path>          Target base directory (default: .)"
     , "  --force, -f               Overwrite existing files if present"
+    , "  --release, -r             Enable -O2 production optimization (for build / serve)"
     ]
 
 -- | Parse CLI arguments into a typed 'Command'.
@@ -82,8 +102,11 @@ parseArgs args = case args of
   ("make:migration" : rest) -> parseMake CmdMakeMigration rest
   ("make:resource" : rest) -> parseMake CmdMakeResource rest
   ("sync" : rest) -> parseDirCommand CmdSync rest
-  ("serve" : rest) -> parseDirCommand CmdServe rest
-  ("dev" : rest) -> parseDirCommand CmdServe rest
+  ("dev" : rest) -> parseDirCommand CmdDev rest
+  ("serve" : rest) -> do
+    opts <- parseBuildFlags defaultBuildOptions rest
+    pure (CmdServe opts.targetDir opts.release)
+  ("build" : rest) -> CmdBuild <$> parseBuildFlags defaultBuildOptions rest
   ("routes" : rest) -> parseDirCommand CmdRoutes rest
   (cmd : _) -> Left ("Unknown command: " <> T.pack cmd)
 
@@ -116,6 +139,16 @@ parseDirFlags _ ["--dir"] = Left "Missing path after --dir"
 parseDirFlags _ ["-d"] = Left "Missing path after -d"
 parseDirFlags _ (flag : _) = Left ("Unknown option: " <> T.pack flag)
 
+parseBuildFlags :: BuildOptions -> [String] -> Either Text BuildOptions
+parseBuildFlags opts [] = Right opts
+parseBuildFlags opts ("--dir" : d : rest) = parseBuildFlags (BuildOptions {targetDir = d, release = opts.release}) rest
+parseBuildFlags opts ("-d" : d : rest) = parseBuildFlags (BuildOptions {targetDir = d, release = opts.release}) rest
+parseBuildFlags _ ["--dir"] = Left "Missing path after --dir"
+parseBuildFlags _ ["-d"] = Left "Missing path after -d"
+parseBuildFlags opts ("--release" : rest) = parseBuildFlags (opts {release = True}) rest
+parseBuildFlags opts ("-r" : rest) = parseBuildFlags (opts {release = True}) rest
+parseBuildFlags _ (flag : _) = Left ("Unknown option: " <> T.pack flag)
+
 parseMake :: (Text -> MakeOptions -> Command) -> [String] -> Either Text Command
 parseMake ctor rest = case rest of
   [] -> Left "Missing name argument"
@@ -134,8 +167,10 @@ parseMakeFlags opts ("-n" : ns : rest) = do
   parseMakeFlags (opts {namespace = Just validNs}) rest
 parseMakeFlags _ ["--namespace"] = Left "Missing value after --namespace"
 parseMakeFlags _ ["-n"] = Left "Missing value after -n"
-parseMakeFlags opts ("--dir" : d : rest) = parseMakeFlags (opts {targetDir = d}) rest
-parseMakeFlags opts ("-d" : d : rest) = parseMakeFlags (opts {targetDir = d}) rest
+parseMakeFlags opts ("--dir" : d : rest) =
+  parseMakeFlags (MakeOptions {namespace = opts.namespace, targetDir = d, force = opts.force}) rest
+parseMakeFlags opts ("-d" : d : rest) =
+  parseMakeFlags (MakeOptions {namespace = opts.namespace, targetDir = d, force = opts.force}) rest
 parseMakeFlags _ ["--dir"] = Left "Missing path after --dir"
 parseMakeFlags _ ["-d"] = Left "Missing path after -d"
 parseMakeFlags opts ("--force" : rest) = parseMakeFlags (opts {force = True}) rest

@@ -142,6 +142,42 @@ withTempMigrationsDir action = do
 
 appSpec :: Spec
 appSpec = describe "Ask.Application (Laravel-style multi-service & multi-controller)" $ do
+  it "configures ServerConfig and LogFormat via AppBuilder and env overrides" $ do
+    let configured = configureApp $ do
+          useAppName "ProdApi"
+          useDefaultPort 9000
+          useHost "127.0.0.1"
+          useMaxBodyBytes (4 * 1024 * 1024)
+          useRequestTimeout 45
+          useGracefulShutdownTimeout 20
+          useLogFormat LogJson
+          useLogLevel Warn
+    configured.logFormat `shouldBe` Just LogJson
+    configured.logLevel `shouldBe` Just Warn
+    (logger, _) <- mkMemoryLogger Debug
+    let envCfg =
+          configFromList
+            [ ("APP_HOST", "0.0.0.0")
+            , ("APP_PORT", "9090")
+            , ("MAX_BODY_BYTES", "2048")
+            , ("REQUEST_TIMEOUT_SECONDS", "60")
+            , ("GRACEFUL_SHUTDOWN_TIMEOUT", "30")
+            ]
+    withBootedAppWith configured envCfg logger $ \booted -> do
+      booted.serverConfig.host `shouldBe` "0.0.0.0"
+      booted.serverConfig.port `shouldBe` 9090
+      booted.serverConfig.maxBodyBytes `shouldBe` 2048
+      booted.serverConfig.requestTimeoutSeconds `shouldBe` 60
+      booted.serverConfig.gracefulShutdownTimeout `shouldBe` 30
+
+    -- Verify AppBuilder values when env overrides are absent
+    withBootedAppWith configured emptyConfig logger $ \booted -> do
+      booted.serverConfig.host `shouldBe` "127.0.0.1"
+      booted.serverConfig.port `shouldBe` 9000
+      booted.serverConfig.maxBodyBytes `shouldBe` (4 * 1024 * 1024)
+      booted.serverConfig.requestTimeoutSeconds `shouldBe` 45
+      booted.serverConfig.gracefulShutdownTimeout `shouldBe` 20
+
   it "boots multi-service container, auto-loads SQL migrations, formats routes, and sets CORS on errors" $
     withTempMigrationsDir $ \migDir -> do
       TIO.writeFile

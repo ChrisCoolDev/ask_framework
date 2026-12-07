@@ -34,8 +34,12 @@ spec = describe "Ask.Cli.Command" $ do
     parseArgs ["make:migration", "create_posts"] `shouldBe` Right (CmdMakeMigration "create_posts" defaultMakeOptions)
     parseArgs ["make:resource", "Post"] `shouldBe` Right (CmdMakeResource "Post" defaultMakeOptions)
     parseArgs ["sync", "--dir", "/tmp/proj"] `shouldBe` Right (CmdSync "/tmp/proj")
-    parseArgs ["serve"] `shouldBe` Right (CmdServe ".")
-    parseArgs ["dev", "-d", "/tmp/proj"] `shouldBe` Right (CmdServe "/tmp/proj")
+    parseArgs ["dev", "-d", "/tmp/proj"] `shouldBe` Right (CmdDev "/tmp/proj")
+    parseArgs ["serve"] `shouldBe` Right (CmdServe "." False)
+    parseArgs ["serve", "--release", "-d", "/tmp/proj"] `shouldBe` Right (CmdServe "/tmp/proj" True)
+    parseArgs ["build"] `shouldBe` Right (CmdBuild defaultBuildOptions)
+    parseArgs ["build", "-r", "--dir", "/tmp/proj"]
+      `shouldBe` Right (CmdBuild (BuildOptions {targetDir = "/tmp/proj", release = True}))
     parseArgs ["routes"] `shouldBe` Right (CmdRoutes ".")
 
   it "reports errors for missing arguments, unknown commands, and unknown flags" $ do

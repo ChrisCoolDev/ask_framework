@@ -5,7 +5,7 @@ module Ask.Cli.Generator
   , executeCommand
   ) where
 
-import Ask.Cli.Command (Command (..), MakeOptions (..), usageText)
+import Ask.Cli.Command (BuildOptions (..), Command (..), MakeOptions (..), usageText)
 import Ask.Cli.Naming (stripRoleSuffix, toKebabCase, toPascalCase, toSnakeCase)
 import Ask.Cli.Templates
   ( renderController
@@ -127,19 +127,37 @@ syncSummary targetDir = do
     Nothing -> []
     Just cabalPath -> ["Synced " ++ cabalPath]
 
-runCabalInDir :: FilePath -> [String] -> IO [String]
-runCabalInDir targetDir extraArgs = do
+runCabalInDir :: FilePath -> [String] -> [String] -> IO [String]
+runCabalInDir targetDir cabalFlags extraArgs = do
   _ <- syncCabalExposedModules targetDir
   mInfo <- detectProjectInfo targetDir
-  let runArgs = case mInfo of
-        Just info -> ["run", T.unpack info.packageName] ++ extraArgs
-        Nothing -> ["run"] ++ extraArgs
+  let targetArg = case mInfo of
+        Just info -> [T.unpack info.packageName]
+        Nothing -> []
+      runArgs = ["run"] ++ cabalFlags ++ targetArg ++ extraArgs
       cp = (proc "cabal" runArgs) {cwd = Just targetDir}
   (_, _, _, ph) <- createProcess cp
   code <- waitForProcess ph
   case code of
     ExitSuccess -> pure []
     ExitFailure c -> fail ("cabal " ++ unwords runArgs ++ " exited with code " ++ show c)
+
+buildCabalInDir :: BuildOptions -> IO [String]
+buildCabalInDir opts = do
+  _ <- syncCabalExposedModules opts.targetDir
+  mInfo <- detectProjectInfo opts.targetDir
+  let targetArg = case mInfo of
+        Just info -> [T.unpack info.packageName]
+        Nothing -> []
+      optFlags = ["-O2" | opts.release]
+      buildArgs = ["build"] ++ optFlags ++ targetArg
+      cp = (proc "cabal" buildArgs) {cwd = Just opts.targetDir}
+  (_, _, _, ph) <- createProcess cp
+  code <- waitForProcess ph
+  case code of
+    ExitSuccess ->
+      pure ["Built " ++ (if opts.release then "release (-O2)" else "dev") ++ " target cleanly"]
+    ExitFailure c -> fail ("cabal " ++ unwords buildArgs ++ " exited with code " ++ show c)
 
 -- | Execute a parsed CLI 'Command' and return output lines for stdout.
 executeCommand :: Command -> IO [String]
@@ -196,5 +214,7 @@ executeCommand cmd = case cmd of
     pure $ case mCabal of
       Nothing -> ["No .cabal file found in " ++ targetDir]
       Just cabalPath -> ["Synced " ++ cabalPath]
-  CmdServe targetDir -> runCabalInDir targetDir []
-  CmdRoutes targetDir -> runCabalInDir targetDir ["--", "--routes"]
+  CmdDev targetDir -> runCabalInDir targetDir ["-O0"] []
+  CmdServe targetDir releaseFlag -> runCabalInDir targetDir ["-O2" | releaseFlag] []
+  CmdBuild opts -> buildCabalInDir opts
+  CmdRoutes targetDir -> runCabalInDir targetDir [] ["--", "--routes"]
