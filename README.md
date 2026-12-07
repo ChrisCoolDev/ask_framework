@@ -9,6 +9,7 @@ An API-first, Laravel-inspired Haskell web framework built on `ReaderT` + Handle
 - `packages/ask-http`: Request/Response types, Radix Tree router (`apiResource`), middleware pipeline, exception handler, and WAI/Warp adapter.
 - `packages/ask-db`: Database backend abstractions, connection pools, transactions, auto-loaded `.sql` migrations, and repository helpers.
 - `packages/ask-db-sqlite`: SQLite driver implementation (`sqliteFromEnv`, `sqliteInMemory`).
+- `packages/ask-db-postgres`: Pooled PostgreSQL driver implementation (`postgresFromEnv`, `openPostgresDb`) built on `postgresql-libpq` and `resource-pool`.
 - `packages/ask`: Umbrella facade package re-exporting `Ask.Core`, `Ask.Validation`, `Ask.Http`, `Ask.Db`, and `Ask.Application` (`configureApp`, `runApp`).
 - `packages/ask-cli`: Artisan-style `ask` CLI (`new`, `make:resource` with auto-wiring, `serve`, `routes`, `sync`).
 - `examples/todo-api`: Reference CRUD API built with Ask's Laravel-style DX.
@@ -91,6 +92,7 @@ source-repository-package
     packages/ask-http
     packages/ask-db
     packages/ask-db-sqlite
+    packages/ask-db-postgres
     packages/ask
 ```
 
