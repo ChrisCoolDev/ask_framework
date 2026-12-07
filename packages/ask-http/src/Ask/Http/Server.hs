@@ -1,6 +1,9 @@
+{-# LANGUAGE CPP #-}
+
 module Ask.Http.Server
   ( ServerConfig (..)
   , defaultServerConfig
+  , warpSettingsFromConfig
   , fromWaiRequest
   , toWaiResponse
   , toWaiApplicationWith
@@ -25,29 +28,60 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Network.HTTP.Types qualified as HT
 import Network.Wai qualified as Wai
 import Network.Wai.Handler.Warp qualified as Warp
 
+#ifndef mingw32_HOST_OS
+import System.Posix.Signals (Handler (CatchOnce), installHandler, sigINT, sigTERM)
+#endif
+
 -- | Configuration for the WAI/Warp HTTP server.
 data ServerConfig = ServerConfig
-  { port :: !Int
+  { host :: !String
+  , port :: !Int
   , maxBodyBytes :: !Int
+  , requestTimeoutSeconds :: !Int
+  , gracefulShutdownTimeout :: !Int
   , debugMode :: !Bool
   , exceptionHandler :: !(Maybe ExceptionHandler)
   }
 
--- | Sensible default server configuration (port 8080, 1 MiB body limit, non-debug).
+-- | Sensible default server configuration (host @"*"@, port 8080, 1 MiB body
+-- limit, 30s request timeout, 15s graceful shutdown timeout, non-debug).
 defaultServerConfig :: ServerConfig
 defaultServerConfig =
   ServerConfig
-    { port = 8080
+    { host = "*"
+    , port = 8080
     , maxBodyBytes = 1024 * 1024
+    , requestTimeoutSeconds = 30
+    , gracefulShutdownTimeout = 15
     , debugMode = False
     , exceptionHandler = Nothing
     }
+
+installShutdownSignals :: IO () -> IO ()
+#ifndef mingw32_HOST_OS
+installShutdownSignals closeSocket = do
+  _ <- installHandler sigTERM (CatchOnce closeSocket) Nothing
+  _ <- installHandler sigINT (CatchOnce closeSocket) Nothing
+  pure ()
+#else
+installShutdownSignals _ = pure ()
+#endif
+
+-- | Build Warp 'Warp.Settings' from 'ServerConfig' with timeouts and SIGTERM/SIGINT graceful shutdown.
+warpSettingsFromConfig :: ServerConfig -> Warp.Settings
+warpSettingsFromConfig cfg =
+  Warp.setPort cfg.port $
+    Warp.setHost (fromString cfg.host) $
+      Warp.setTimeout cfg.requestTimeoutSeconds $
+        Warp.setGracefulShutdownTimeout (Just cfg.gracefulShutdownTimeout) $
+          Warp.setInstallShutdownHandler installShutdownSignals Warp.defaultSettings
 
 readBodyBounded :: Int -> IO BS.ByteString -> IO (Either HttpError BSL.ByteString)
 readBodyBounded limit nextChunk = go 0 []
@@ -152,10 +186,10 @@ toWaiApplicationWith cfg env globalMiddlewares router waiReq respond = do
 toWaiApplication :: env -> [Middleware env] -> Router env -> Wai.Application
 toWaiApplication = toWaiApplicationWith defaultServerConfig
 
--- | Start Warp using an explicit 'ServerConfig'.
+-- | Start Warp using an explicit 'ServerConfig' with timeouts and graceful shutdown.
 runServerWith :: ServerConfig -> env -> [Middleware env] -> Router env -> IO ()
 runServerWith cfg env globalMiddlewares router =
-  Warp.run cfg.port (toWaiApplicationWith cfg env globalMiddlewares router)
+  Warp.runSettings (warpSettingsFromConfig cfg) (toWaiApplicationWith cfg env globalMiddlewares router)
 
 -- | Start Warp on the specified port with 'defaultServerConfig'.
 runServer :: Int -> env -> [Middleware env] -> Router env -> IO ()

@@ -17,16 +17,20 @@ import Ask.Core
   , abortWith
   , catchHttpError
   , liftIO
+  , logErrorFields
   , logInfoFields
+  , withRunInIO
   )
 import Ask.Http.Request (HttpMethod (..), Request (..), header, methodToByteString, methodToText)
 import Ask.Http.Response (Response (..), jsonResponse, noContentResponse, withHeader)
+import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.Maybe (isJust)
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Time (diffUTCTime, getCurrentTime)
+import GHC.Clock (getMonotonicTimeNSec)
 
 -- | Core request handler type in Ask.
 type Handler env = Request -> AskM env Response
@@ -38,30 +42,49 @@ type Middleware env = Handler env -> Handler env
 applyMiddlewares :: [Middleware env] -> Handler env -> Handler env
 applyMiddlewares mws handler = foldr (\mw acc -> mw acc) handler mws
 
--- | Log incoming HTTP requests with method, path, status code, and duration in ms.
+-- | Log incoming HTTP requests with method, path, status code, and monotonic
+-- duration in ms. Unexpected synchronous exceptions are logged at 'Error'
+-- level with status 500 before being rethrown to the server exception handler.
 requestLoggerMiddleware :: Has Logger env => Middleware env
 requestLoggerMiddleware next req = do
-  start <- liftIO getCurrentTime
-  resOrErr <-
-    catchHttpError
-      (Right <$> next req)
-      (pure . Left)
-  end <- liftIO getCurrentTime
+  startNs <- liftIO getMonotonicTimeNSec
+  resOrEx <- withRunInIO $ \runInIO ->
+    try @SomeException (runInIO (next req))
+  endNs <- liftIO getMonotonicTimeNSec
   let elapsedMs :: Double
-      elapsedMs = realToFrac (diffUTCTime end start) * 1000
-      statusCode = case resOrErr of
-        Right res -> res.status
-        Left err -> err.status
-  logInfoFields
-    "HTTP request"
-    [ ("method", String (methodToText req.method))
-    , ("path", String req.path)
-    , ("status", Number (fromIntegral statusCode))
-    , ("duration_ms", Number (realToFrac elapsedMs))
-    ]
-  case resOrErr of
-    Right res -> pure res
-    Left err -> abortWith err
+      elapsedMs = fromIntegral (endNs - startNs) / 1e6
+  case resOrEx of
+    Right res -> do
+      logInfoFields
+        "HTTP request"
+        [ ("method", String (methodToText req.method))
+        , ("path", String req.path)
+        , ("status", Number (fromIntegral res.status))
+        , ("duration_ms", Number (realToFrac elapsedMs))
+        ]
+      pure res
+    Left ex -> case fromException @SomeAsyncException ex of
+      Just _ -> liftIO (throwIO ex)
+      Nothing -> case fromException @HttpError ex of
+        Just httpErr -> do
+          logInfoFields
+            "HTTP request"
+            [ ("method", String (methodToText req.method))
+            , ("path", String req.path)
+            , ("status", Number (fromIntegral httpErr.status))
+            , ("duration_ms", Number (realToFrac elapsedMs))
+            ]
+          abortWith httpErr
+        Nothing -> do
+          logErrorFields
+            "Unhandled HTTP exception"
+            [ ("method", String (methodToText req.method))
+            , ("path", String req.path)
+            , ("status", Number 500)
+            , ("duration_ms", Number (realToFrac elapsedMs))
+            , ("error", String (T.pack (displayException ex)))
+            ]
+          liftIO (throwIO ex)
 
 -- | Configuration for 'corsMiddleware'.
 data CorsConfig = CorsConfig

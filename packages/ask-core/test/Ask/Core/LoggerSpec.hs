@@ -50,3 +50,19 @@ spec = describe "Ask.Core.Logger" $ do
             , "path" .= ("/todos" :: Text)
             ]
         )
+
+  it "parses log formats/levels and runs withFastLogger cleanly" $ do
+    parseLogFormat "json" `shouldBe` LogJson
+    parseLogFormat " JSON " `shouldBe` LogJson
+    parseLogFormat "text" `shouldBe` LogText
+    parseLogFormat "other" `shouldBe` LogText
+
+    parseLogLevel "debug" `shouldBe` Just Debug
+    parseLogLevel "INFO" `shouldBe` Just Info
+    parseLogLevel "warning" `shouldBe` Just Warn
+    parseLogLevel "error" `shouldBe` Just Error
+    parseLogLevel "nope" `shouldBe` Nothing
+
+    withFastLogger LogJson Info $ \logger -> do
+      writeLog logger Debug "suppressed" []
+      writeLog logger Info "fast-logger test" [("ok", Bool True)]
