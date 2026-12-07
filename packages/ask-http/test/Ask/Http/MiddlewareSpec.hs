@@ -1,7 +1,8 @@
 module Ask.Http.MiddlewareSpec (spec) where
 
 import Ask.Core
-  ( Has (..)
+  ( AskM
+  , Has (..)
   , HttpError (..)
   , LogEntry (..)
   , LogLevel (..)
@@ -15,12 +16,13 @@ import Ask.Core
   , tryHttpError
   )
 import Ask.Http.Middleware
-import Ask.Http.Request (HttpMethod (..), emptyRequest)
+import Ask.Http.Request (HttpMethod (..), emptyRequest, requireAttribute)
 import Ask.Http.Request qualified as Req
 import Ask.Http.Response (Response (..), text, withHeader)
 import Control.Exception (SomeException, try)
 import Data.Aeson (Value (..), object)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Text (Text)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
 
 newtype TestEnv = TestEnv
@@ -140,3 +142,21 @@ spec = describe "Ask.Http.Middleware" $ do
         lookup "path" e.fields `shouldBe` Just (String "/explode")
         lookup "error" e.fields `shouldSatisfy` (/= Nothing)
       _ -> fail "expected 1 error log entry"
+
+  it "authenticates Bearer tokens and attaches typed user context via bearerAuthMiddleware" $ do
+    let verify :: Text -> AskM () (Maybe Text)
+        verify tok = pure (if tok == "secret-123" then Just "user-42" else Nothing)
+        mw = bearerAuthMiddleware verify (\req -> requireAttribute @Text req >>= text 200)
+
+    noHdr <- runAskM () (tryHttpError (mw (emptyRequest GET "/me")))
+    either (.status) (const 0) noHdr `shouldBe` 401
+
+    badTok <-
+      runAskM
+        ()
+        (tryHttpError (mw ((emptyRequest GET "/me") {Req.headers = [("Authorization", "Bearer wrong")]})))
+    either (.status) (const 0) badTok `shouldBe` 401
+
+    okRes <- runAskM () (mw ((emptyRequest GET "/me") {Req.headers = [("Authorization", "Bearer secret-123")]}))
+    okRes.status `shouldBe` 200
+    okRes.body `shouldBe` "user-42"

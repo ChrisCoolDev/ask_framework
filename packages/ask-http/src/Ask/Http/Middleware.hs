@@ -3,6 +3,7 @@ module Ask.Http.Middleware
   , Middleware
   , applyMiddlewares
   , requestLoggerMiddleware
+  , bearerAuthMiddleware
   , CorsConfig (..)
   , defaultCorsConfig
   , corsMiddleware
@@ -14,6 +15,7 @@ import Ask.Core
   , Has
   , HttpError (..)
   , Logger
+  , abortUnauthorized
   , abortWith
   , catchHttpError
   , liftIO
@@ -21,15 +23,25 @@ import Ask.Core
   , logInfoFields
   , withRunInIO
   )
-import Ask.Http.Request (HttpMethod (..), Request (..), header, methodToByteString, methodToText)
+import Ask.Http.Request
+  ( HttpMethod (..)
+  , Request (..)
+  , bearerToken
+  , header
+  , methodToByteString
+  , methodToText
+  , withAttribute
+  )
 import Ask.Http.Response (Response (..), jsonResponse, noContentResponse, withHeader)
 import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.Maybe (isJust)
+import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Typeable (Typeable)
 import GHC.Clock (getMonotonicTimeNSec)
 
 -- | Core request handler type in Ask.
@@ -85,6 +97,20 @@ requestLoggerMiddleware next req = do
             , ("error", String (T.pack (displayException ex)))
             ]
           liftIO (throwIO ex)
+
+-- | Authenticate requests via an @Authorization: Bearer <token>@ header and attach
+-- the resolved user value to 'Request' attributes via 'withAttribute'.
+bearerAuthMiddleware ::
+  Typeable user =>
+  (Text -> AskM env (Maybe user)) ->
+  Middleware env
+bearerAuthMiddleware verifyToken next req = case bearerToken req of
+  Nothing -> abortUnauthorized "Missing or invalid Authorization Bearer token"
+  Just tok -> do
+    mUser <- verifyToken tok
+    case mUser of
+      Nothing -> abortUnauthorized "Invalid or expired Bearer token"
+      Just user -> next (withAttribute user req)
 
 -- | Configuration for 'corsMiddleware'.
 data CorsConfig = CorsConfig

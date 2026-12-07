@@ -17,6 +17,7 @@ import Ask.Http.ExceptionHandler (ExceptionHandler, defaultExceptionHandler)
 import Ask.Http.Middleware (Middleware, applyMiddlewares)
 import Ask.Http.Request
   ( Request (..)
+  , emptyAttributes
   , methodFromByteString
   , methodToText
   )
@@ -144,6 +145,7 @@ fromWaiRequest maxBytes waiReq = do
                       , queryParams = qParams
                       , routeParams = Map.empty
                       , body = bodyBytes
+                      , attributes = emptyAttributes
                       }
                 )
 
