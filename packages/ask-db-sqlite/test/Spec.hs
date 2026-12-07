@@ -1,10 +1,11 @@
 module Main (main) where
 
-import Ask.Core (Has (..), runAskM)
+import Ask.Core (Has (..), PageMeta (..), PageRequest (..), Paginated (..), runAskM)
 import Ask.Db
 import Ask.Db.Sqlite
 import Control.Exception (SomeException, bracket, try)
 import Data.ByteString qualified as BS
+import Data.Function ((&))
 import Data.Int (Int64)
 import Data.Text (Text)
 import System.Directory (doesFileExist, getTemporaryDirectory, removeFile)
@@ -219,6 +220,45 @@ spec = describe "Ask.Db.Sqlite" $ do
               queryOne @SqlRow conn "PRAGMA journal_mode;" []
             mode `shouldBe` Just [SqlText "wal"]
       )
+
+  it "counts and paginates SQLite queries across pages and filters" $ do
+    withSqliteDb inMemorySqliteConfig $ \db -> do
+      _ <- runMigrations db (filter (\m -> m.version == "001_create_users") sampleMigrations)
+      withDbConnection db $ \conn -> do
+        mapM_
+          (\u -> runInsert conn "users" [("name", SqlText u)])
+          ["Alice", "Bob", "Carol", "Dave", "Eve"]
+
+      let baseQ = fromTable "users" & selectCols ["id", "name"] & orderByCol "id" Asc
+      page1 <- runPaginate @[SqlValue] db baseQ (PageRequest 1 2)
+      page1.items
+        `shouldBe` [ [SqlInteger 1, SqlText "Alice"]
+                   , [SqlInteger 2, SqlText "Bob"]
+                   ]
+      page1.meta
+        `shouldBe` PageMeta
+          { currentPage = 1
+          , perPage = 2
+          , total = 5
+          , lastPage = 3
+          , hasNext = True
+          , hasPrev = False
+          }
+
+      page3 <- runPaginate @[SqlValue] db baseQ (PageRequest 3 2)
+      page3.items `shouldBe` [[SqlInteger 5, SqlText "Eve"]]
+      page3.meta.hasNext `shouldBe` False
+      page3.meta.hasPrev `shouldBe` True
+
+      pageBeyond <- runPaginate @[SqlValue] db baseQ (PageRequest 4 2)
+      pageBeyond.items `shouldBe` []
+      pageBeyond.meta.total `shouldBe` 5
+
+      -- SQLite LIKE is ASCII case-insensitive, matching Alice, Carol, and Dave
+      let filteredQ = baseQ & whereLike "name" "%a%"
+      filteredPage <- runPaginate @[SqlValue] db filteredQ (PageRequest 1 10)
+      length filteredPage.items `shouldBe` 3
+      filteredPage.meta.total `shouldBe` 3
 
 main :: IO ()
 main = hspec spec

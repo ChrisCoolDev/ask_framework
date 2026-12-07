@@ -2,7 +2,7 @@
 
 module Ask.Http.RequestResponseSpec (spec) where
 
-import Ask.Core (HttpError (..), runAskM, tryHttpError)
+import Ask.Core (HttpError (..), PageRequest (..), runAskM, tryHttpError)
 import Ask.Http.Request
 import Ask.Http.Request qualified as Req
 import Ask.Http.Response
@@ -86,3 +86,31 @@ spec = describe "Ask.Http.Request & Ask.Http.Response" $ do
     txtRes.body `shouldBe` "hello"
     noContentResponse.status `shouldBe` 204
     noContentResponse.body `shouldBe` ""
+
+  it "parses and validates pagination query parameters with pageRequest" $ do
+    defaultRes <- runAskM () (pageRequest (emptyRequest GET "/books"))
+    defaultRes `shouldBe` PageRequest {page = 1, perPage = 15}
+
+    let customReq =
+          (emptyRequest GET "/books")
+            {Req.queryParams = Map.fromList [("page", Just "2"), ("per_page", Just "25")]}
+    customRes <- runAskM () (pageRequest customReq)
+    customRes `shouldBe` PageRequest {page = 2, perPage = 25}
+
+    let clampedReq =
+          (emptyRequest GET "/books")
+            {Req.queryParams = Map.fromList [("per_page", Just "500")]}
+    clampedRes <- runAskM () (pageRequest clampedReq)
+    clampedRes `shouldBe` PageRequest {page = 1, perPage = 100}
+
+    let badPage0 = (emptyRequest GET "/books") {Req.queryParams = Map.fromList [("page", Just "0")]}
+    r0 <- runAskM () (tryHttpError (pageRequest badPage0))
+    either (.status) (const 0) r0 `shouldBe` 400
+
+    let badPerNeg = (emptyRequest GET "/books") {Req.queryParams = Map.fromList [("per_page", Just "-1")]}
+    rNeg <- runAskM () (tryHttpError (pageRequest badPerNeg))
+    either (.status) (const 0) rNeg `shouldBe` 400
+
+    let badPageText = (emptyRequest GET "/books") {Req.queryParams = Map.fromList [("page", Just "abc")]}
+    rText <- runAskM () (tryHttpError (pageRequest badPageText))
+    either (.status) (const 0) rText `shouldBe` 400

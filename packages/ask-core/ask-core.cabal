@@ -45,6 +45,7 @@ library
     Ask.Core.Error
     Ask.Core.Logger
     Ask.Core.Monad
+    Ask.Core.Pagination
   build-depends:
     , aeson          >=2.1  && <2.3
     , base           >=4.18 && <5
@@ -69,6 +70,7 @@ test-suite ask-core-test
     Ask.Core.ErrorSpec
     Ask.Core.LoggerSpec
     Ask.Core.MonadSpec
+    Ask.Core.PaginationSpec
   ghc-options:    -threaded -rtsopts -with-rtsopts=-N
   build-depends:
     , aeson

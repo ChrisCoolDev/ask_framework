@@ -89,11 +89,12 @@ registerBookService = do
       }
 
 authorsIndex :: AppHandler
-authorsIndex _ = do
+authorsIndex req = do
+  pageReq <- pageRequest req
   db <- resolve @DbHandle
-  rows <- liftIO $ withDbConnection db $ \conn ->
-    runSelect @Author conn (fromTable "authors" & selectCols ["id", "name"] & orderByCol "id" Asc)
-  ok rows
+  let q = fromTable "authors" & selectCols ["id", "name"] & orderByCol "id" Asc
+  paged <- liftIO (runPaginate @Author db q pageReq)
+  ok paged
 
 authorsStore :: AppHandler
 authorsStore req = do
@@ -180,10 +181,35 @@ appSpec = describe "Ask.Application (Laravel-style multi-service & multi-control
               liftIO $ HT.statusCode (simpleStatus res422) `shouldBe` 422
               liftIO $ lookup "Access-Control-Allow-Origin" (simpleHeaders res422) `shouldBe` Just "*"
 
-              -- Create Author -> 201
+              -- Create Author 1 -> 201
               resAuthor <- srequest (postReq "/api/v1/authors" (encode (AuthorInput {name = "Martin Fowler"})))
               liftIO $ HT.statusCode (simpleStatus resAuthor) `shouldBe` 201
               liftIO $ decode (simpleBody resAuthor) `shouldBe` Just (Author 1 "Martin Fowler")
+
+              -- Create Author 2 -> 201 and test paginated GET /api/v1/authors?page=2&per_page=1
+              resAuthor2 <- srequest (postReq "/api/v1/authors" (encode (AuthorInput {name = "Kent Beck"})))
+              liftIO $ HT.statusCode (simpleStatus resAuthor2) `shouldBe` 201
+
+              resPage2 <- srequest (SRequest (setPath defaultRequest "/api/v1/authors?page=2&per_page=1") "")
+              liftIO $ HT.statusCode (simpleStatus resPage2) `shouldBe` 200
+              liftIO $
+                decode @(Paginated Author) (simpleBody resPage2)
+                  `shouldBe` Just
+                    Paginated
+                      { items = [Author 2 "Kent Beck"]
+                      , meta =
+                          PageMeta
+                            { currentPage = 2
+                            , perPage = 1
+                            , total = 2
+                            , lastPage = 2
+                            , hasNext = False
+                            , hasPrev = True
+                            }
+                      }
+
+              resBadPage <- srequest (SRequest (setPath defaultRequest "/api/v1/authors?page=0") "")
+              liftIO $ HT.statusCode (simpleStatus resBadPage) `shouldBe` 400
 
               -- Create Book with missing author -> 404 with CORS header
               resBook404 <- srequest (postReq "/api/v1/books" (encode (BookInput {title = "Refactoring", authorId = 999})))
