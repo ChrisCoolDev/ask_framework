@@ -6,10 +6,16 @@ import Ask.Core (HttpError (..), PageRequest (..), runAskM, tryHttpError)
 import Ask.Http.Request
 import Ask.Http.Request qualified as Req
 import Ask.Http.Response
+import Control.Exception (bracket)
 import Data.Aeson (FromJSON, ToJSON, Value (..), decode, encode, object, (.=))
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BSL
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import GHC.Generics (Generic)
+import System.Directory (doesFileExist, getTemporaryDirectory, removeFile)
+import System.IO (hClose, openTempFile)
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 data SamplePayload = SamplePayload
@@ -135,3 +141,40 @@ spec = describe "Ask.Http.Request & Ask.Http.Response" $ do
     bearerToken (req0 {Req.headers = [("Authorization", "Basic abc")]}) `shouldBe` Nothing
     bearerToken (req0 {Req.headers = [("Authorization", "Bearer   ")]}) `shouldBe` Nothing
     bearerToken (req0 {Req.headers = [("Authorization", "bearer my-jwt-token")]}) `shouldBe` Just "my-jwt-token"
+
+  it "streams request bodies, enforces limits, saves to file, and builds streaming/file responses" $ do
+    let req = (emptyRequest POST "/upload") {Req.body = BSL.fromChunks ["hello ", "world"]}
+    chunksRef <- newIORef ([] :: [BS.ByteString])
+    total <- runAskM () (streamBody req (\c -> modifyIORef' chunksRef (++ [c])))
+    total `shouldBe` 11
+    readIORef chunksRef >>= (`shouldBe` ["hello ", "world"])
+
+    tooBig <- runAskM () (tryHttpError (streamBodyWithLimit (Just 5) req (\_ -> pure ())))
+    either (.status) (const 0) tooBig `shouldBe` 413
+
+    tmpDir <- getTemporaryDirectory
+    bracket
+      ( do
+          (path, h) <- openTempFile tmpDir "ask-upload-test-.bin"
+          hClose h
+          pure path
+      )
+      (\path -> doesFileExist path >>= \ex -> if ex then removeFile path else pure ())
+      ( \path -> do
+          written <- runAskM () (saveBodyToFile (Just 64) path req)
+          written `shouldBe` 11
+          BS.readFile path >>= (`shouldBe` "hello world")
+      )
+
+    let sRes = streamResponse 200 "application/octet-stream" (\_ _ -> pure ())
+    sRes.status `shouldBe` 200
+    lookup "Content-Type" sRes.headers `shouldBe` Just "application/octet-stream"
+
+    let sseRes = sseResponse (\_ _ -> pure ())
+    sseRes.status `shouldBe` 200
+    lookup "Content-Type" sseRes.headers `shouldBe` Just "text/event-stream; charset=utf-8"
+    lookup "Cache-Control" sseRes.headers `shouldBe` Just "no-cache"
+
+    let fRes = fileResponse 200 "text/plain" "/tmp/demo.txt"
+    fRes.status `shouldBe` 200
+    lookup "Content-Type" fRes.headers `shouldBe` Just "text/plain"

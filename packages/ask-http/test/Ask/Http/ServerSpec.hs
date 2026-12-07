@@ -10,13 +10,15 @@ import Ask.Core
   , liftIO
   , mkMemoryLogger
   )
-import Ask.Http.Middleware (corsMiddleware, defaultCorsConfig, requestLoggerMiddleware)
-import Ask.Http.Request (jsonBody, requireParam, validatedJsonBody)
+import Ask.Http.Middleware (bearerAuthMiddleware, corsMiddleware, defaultCorsConfig, requestLoggerMiddleware)
+import Ask.Http.Request (jsonBody, requireAttribute, requireParam, streamBodyWithLimit, validatedJsonBody)
 import Ask.Validation (Validation, ValidationErrors, email, field, minLength, minValue, notBlank)
-import Ask.Http.Response (created, ok)
-import Ask.Http.Router (Router, buildRouter, get, group, post)
+import Ask.Http.Response (created, fileResponse, ok, sse, stream)
+import Ask.Http.Router (Router, buildRouter, get, group, post, useMiddleware)
 import Ask.Http.Server (ServerConfig (..), defaultServerConfig, toWaiApplicationWith)
+import Control.Exception (bracket)
 import Data.Aeson (FromJSON, ToJSON, Value (..), decode, encode, object, (.=))
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
@@ -25,6 +27,8 @@ import GHC.Generics (Generic)
 import Network.HTTP.Types qualified as HT
 import Network.Wai qualified as Wai
 import Network.Wai.Test (SRequest (..), SResponse (..), defaultRequest, runSession, setPath, srequest)
+import System.Directory (doesFileExist, getTemporaryDirectory, removeFile)
+import System.IO (hClose, openTempFile)
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 data Todo = Todo
@@ -104,6 +108,22 @@ testRouter = buildRouter $ do
     post "/users" $ \req -> do
       validUser <- validatedJsonBody validateRegisterUser req
       created validUser
+    post "/upload" $ \req -> do
+      totalBytes <- streamBodyWithLimit Nothing req (\_ -> pure ())
+      ok (object ["uploaded_bytes" .= totalBytes])
+    get "/stream" $ \_ ->
+      stream 200 "text/plain" $ \writeChunk flush -> do
+        writeChunk "part-1|"
+        flush
+        writeChunk "part-2"
+    get "/events" $ \_ ->
+      sse $ \sendEvent _ -> do
+        sendEvent "data: ping\n\n"
+    group "/private" $ do
+      useMiddleware (bearerAuthMiddleware (\tok -> pure (if tok == "valid" then Just ("alice" :: Text) else Nothing)))
+      post "/ping" $ \req -> do
+        user <- requireAttribute @Text req
+        ok (object ["user" .= user])
     get "/boom" (\_ -> liftIO (ioError (userError "secret db crash")))
 
 spec :: Spec
@@ -253,3 +273,61 @@ spec = describe "Ask.Http.Server (WAI integration)" $ do
                 )
       )
       app
+
+  it "reads request body lazily so 404/401 skip body limit and streaming uploads/responses work" $ do
+    (env, _) <- makeEnv
+    let tinyLimitCfg = defaultServerConfig {maxBodyBytes = 10}
+        app = toWaiApplicationWith tinyLimitCfg env [corsMiddleware defaultCorsConfig] testRouter
+        hugeBody = BSL.fromStrict (BS.replicate 100 65)
+
+    runSession
+      ( do
+          -- 404 on unknown route happens before body is read (not 413!)
+          let unknownPost = (setPath defaultRequest "/api/v1/does-not-exist") {Wai.requestMethod = "POST"}
+          res404 <- srequest (SRequest unknownPost hugeBody)
+          liftIO $ HT.statusCode (simpleStatus res404) `shouldBe` 404
+
+          -- 401 from bearerAuthMiddleware happens before body is read (not 413!)
+          let unauthPost = (setPath defaultRequest "/api/v1/private/ping") {Wai.requestMethod = "POST"}
+          res401 <- srequest (SRequest unauthPost hugeBody)
+          liftIO $ HT.statusCode (simpleStatus res401) `shouldBe` 401
+
+          -- Streaming upload route accepts 100 bytes even when maxBodyBytes = 10
+          let uploadReq = (setPath defaultRequest "/api/v1/upload") {Wai.requestMethod = "POST"}
+          resUpload <- srequest (SRequest uploadReq hugeBody)
+          liftIO $ HT.statusCode (simpleStatus resUpload) `shouldBe` 200
+          liftIO $ decode @Value (simpleBody resUpload) `shouldBe` Just (object ["uploaded_bytes" .= (100 :: Int)])
+
+          -- Streaming response
+          resStream <- srequest (SRequest (setPath defaultRequest "/api/v1/stream") "")
+          liftIO $ HT.statusCode (simpleStatus resStream) `shouldBe` 200
+          liftIO $ simpleBody resStream `shouldBe` "part-1|part-2"
+
+          -- SSE response
+          resSse <- srequest (SRequest (setPath defaultRequest "/api/v1/events") "")
+          liftIO $ HT.statusCode (simpleStatus resSse) `shouldBe` 200
+          liftIO $ simpleBody resSse `shouldBe` "data: ping\n\n"
+      )
+      app
+
+    -- Zero-copy fileResponse
+    tmpDir <- getTemporaryDirectory
+    bracket
+      ( do
+          (path, h) <- openTempFile tmpDir "ask-sendfile-.txt"
+          hClose h
+          BS.writeFile path "hello sendfile"
+          pure path
+      )
+      (\path -> doesFileExist path >>= \ex -> if ex then removeFile path else pure ())
+      ( \path -> do
+          let fileRouter = buildRouter (get "/download" (\_ -> pure (fileResponse 200 "text/plain" path)))
+              fileApp = toWaiApplicationWith defaultServerConfig env [] fileRouter
+          runSession
+            ( do
+                resFile <- srequest (SRequest (setPath defaultRequest "/download") "")
+                liftIO $ HT.statusCode (simpleStatus resFile) `shouldBe` 200
+                liftIO $ simpleBody resFile `shouldBe` "hello sendfile"
+            )
+            fileApp
+      )
