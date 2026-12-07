@@ -21,6 +21,7 @@ module Ask.Db.QueryBuilder
   , renderSelect
   , renderCount
   , renderInsert
+  , renderInsertReturning
   , renderUpdate
   , renderDelete
   , runSelect
@@ -28,6 +29,8 @@ module Ask.Db.QueryBuilder
   , paginate
   , runPaginate
   , runInsert
+  , runInsertReturning
+  , runInsertReturningId
   , runUpdate
   , runDelete
   ) where
@@ -221,6 +224,20 @@ renderInsert dialect tbl colsVals =
           <> ")"
    in (sql, params)
 
+-- | Render an @INSERT INTO ... RETURNING ...@ statement into dialect-specific SQL and parameters.
+renderInsertReturning ::
+  SqlDialect ->
+  Text ->
+  [(Text, SqlValue)] ->
+  [Text] ->
+  (Text, [SqlValue])
+renderInsertReturning dialect tbl colsVals returningCols =
+  let (baseSql, params) = renderInsert dialect tbl colsVals
+      retSql = case returningCols of
+        [] -> ""
+        cols -> " RETURNING " <> T.intercalate ", " (map quoteIdent cols)
+   in (baseSql <> retSql, params)
+
 -- | Render an @UPDATE@ statement with numbered placeholders spanning @SET@ and @WHERE@.
 renderUpdate ::
   SqlDialect ->
@@ -283,6 +300,29 @@ runInsert :: DbConnection -> Text -> [(Text, SqlValue)] -> IO Int64
 runInsert conn tbl colsVals =
   let (sql, params) = renderInsert conn.dialect tbl colsVals
    in executeSql conn sql params
+
+-- | Execute an @INSERT ... RETURNING@ statement on a 'DbConnection' and decode returned rows.
+runInsertReturning ::
+  FromSqlRow a =>
+  DbConnection ->
+  Text ->
+  [(Text, SqlValue)] ->
+  [Text] ->
+  IO [a]
+runInsertReturning conn tbl colsVals returningCols =
+  let (sql, params) = renderInsertReturning conn.dialect tbl colsVals returningCols
+   in queryRows conn sql params
+
+-- | Execute an @INSERT ... RETURNING "id"@ statement and return the inserted 'Int64' ID.
+runInsertReturningId :: DbConnection -> Text -> [(Text, SqlValue)] -> IO Int64
+runInsertReturningId conn tbl colsVals = do
+  let (sql, params) = renderInsertReturning conn.dialect tbl colsVals ["id"]
+  mRow <- queryOne @SqlRow conn sql params
+  case mRow of
+    Nothing -> throwIO (DbQueryError "INSERT ... RETURNING id returned no rows")
+    Just row -> case col @Int64 0 row of
+      Left err -> throwIO (DbDecodeError err)
+      Right rid -> pure rid
 
 -- | Execute an @UPDATE@ on a 'DbConnection' and return rows affected.
 runUpdate :: DbConnection -> Text -> [(Text, SqlValue)] -> [Condition] -> IO Int64

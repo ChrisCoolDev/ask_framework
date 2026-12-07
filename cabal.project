@@ -4,6 +4,7 @@ packages:
   packages/ask-http
   packages/ask-db
   packages/ask-db-sqlite
+  packages/ask-db-postgres
   packages/ask
   packages/ask-cli
   examples/todo-api

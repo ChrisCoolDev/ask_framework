@@ -78,3 +78,12 @@ spec = describe "Ask.Db.QueryBuilder" $ do
       `shouldBe` ("SELECT COUNT(*) FROM \"books\" WHERE \"published\" = ?", [SqlBool True])
     renderCount PostgresDialect q
       `shouldBe` ("SELECT COUNT(*) FROM \"books\" WHERE \"published\" = $1", [SqlBool True])
+
+  it "renders INSERT ... RETURNING for both SqliteDialect and PostgresDialect" $ do
+    let insCols = [("title", SqlText "Ask")]
+    renderInsertReturning SqliteDialect "books" insCols ["id"]
+      `shouldBe` ("INSERT INTO \"books\" (\"title\") VALUES (?) RETURNING \"id\"", [SqlText "Ask"])
+    renderInsertReturning PostgresDialect "books" insCols ["id", "title"]
+      `shouldBe` ("INSERT INTO \"books\" (\"title\") VALUES ($1) RETURNING \"id\", \"title\"", [SqlText "Ask"])
+    renderInsertReturning PostgresDialect "books" insCols []
+      `shouldBe` ("INSERT INTO \"books\" (\"title\") VALUES ($1)", [SqlText "Ask"])

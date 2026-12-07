@@ -94,6 +94,35 @@ spec = describe "Ask.Db.Sqlite" $ do
         rid <- sqliteLastInsertId conn
         rid `shouldBe` 1
 
+        -- Portable INSERT ... RETURNING id and multi-column RETURNING
+        rid2 <-
+          runInsertReturningId
+            conn
+            "todos"
+            [ ("title", SqlText "Portable Returning")
+            , ("done", SqlBool True)
+            , ("weight", SqlDouble 2.0)
+            , ("note", SqlText "ok")
+            , ("payload", SqlBlob "xyz")
+            ]
+        rid2 `shouldBe` 2
+
+        retRows <-
+          runInsertReturning @SqlRow
+            conn
+            "todos"
+            [ ("title", SqlText "Multi Return")
+            , ("done", SqlBool False)
+            , ("weight", SqlDouble 3.5)
+            , ("note", SqlNull)
+            , ("payload", SqlBlob "123")
+            ]
+            ["id", "title"]
+        retRows `shouldBe` [[SqlInteger 3, SqlText "Multi Return"]]
+
+        -- Clean up extra rows so the remaining CRUD assertions stay identical
+        _ <- runDelete conn "todos" [CondGt "id" (SqlInteger 1)]
+
         rows <-
           runSelect @TodoRow
             conn
