@@ -13,6 +13,8 @@ author:        Chris
 maintainer:    talchrist09@gmail.com
 category:      Web
 build-type:    Simple
+tested-with:     GHC == 9.10.3
+extra-doc-files: CHANGELOG.md
 
 source-repository head
   type:     git
