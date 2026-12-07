@@ -1,11 +1,20 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
+
 module Ask.Http.Request
   ( HttpMethod (..)
   , methodFromByteString
   , methodToText
   , methodToByteString
+  , RequestAttributes
+  , emptyAttributes
   , Request (..)
   , splitPathSegments
   , emptyRequest
+  , withAttribute
+  , attribute
+  , requireAttribute
+  , deleteAttribute
+  , bearerToken
   , FromParam (..)
   , routeParam
   , param
@@ -24,6 +33,7 @@ import Ask.Core
   , PageRequest
   , PaginationConfig
   , abortBadRequest
+  , abortUnauthorized
   , defaultPaginationConfig
   , mkPageRequest
   )
@@ -34,12 +44,15 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
 import Data.CaseInsensitive (CI)
 import Data.CaseInsensitive qualified as CI
+import Data.Dynamic (Dynamic, fromDynamic, toDyn)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Typeable (TypeRep, Typeable, typeRep)
 import Text.Read (readMaybe)
 
 -- | Supported HTTP methods in Ask routing.
@@ -80,6 +93,16 @@ methodToText m = case m of
 methodToByteString :: HttpMethod -> BS.ByteString
 methodToByteString = TE.encodeUtf8 . methodToText
 
+-- | Type-indexed per-request attribute vault (for auth users, request IDs, etc.).
+newtype RequestAttributes = RequestAttributes (Map TypeRep Dynamic)
+
+instance Show RequestAttributes where
+  show (RequestAttributes m) = "RequestAttributes " ++ show (Map.keys m)
+
+-- | Empty 'RequestAttributes' vault.
+emptyAttributes :: RequestAttributes
+emptyAttributes = RequestAttributes Map.empty
+
 -- | Normalized HTTP request passed through Ask middlewares and handlers.
 data Request = Request
   { method :: !HttpMethod
@@ -90,8 +113,26 @@ data Request = Request
   , queryParams :: !(Map Text (Maybe Text))
   , routeParams :: !(Map Text Text)
   , body :: !BSL.ByteString
+  , attributes :: !RequestAttributes
   }
-  deriving stock (Eq, Show)
+
+instance Show Request where
+  show req =
+    "Request {method = "
+      ++ show req.method
+      ++ ", path = "
+      ++ show req.path
+      ++ ", headers = "
+      ++ show req.headers
+      ++ ", queryParams = "
+      ++ show req.queryParams
+      ++ ", routeParams = "
+      ++ show req.routeParams
+      ++ ", body = "
+      ++ show req.body
+      ++ ", attributes = "
+      ++ show req.attributes
+      ++ "}"
 
 -- | Split a URL path into normalized non-empty segments.
 splitPathSegments :: Text -> [Text]
@@ -111,7 +152,46 @@ emptyRequest m rawPath =
         , queryParams = Map.empty
         , routeParams = Map.empty
         , body = BSL.empty
+        , attributes = emptyAttributes
         }
+
+-- | Attach (or replace) a typed attribute on a 'Request'.
+withAttribute :: forall a. Typeable a => a -> Request -> Request
+withAttribute val req =
+  let RequestAttributes m = req.attributes
+      updated = Map.insert (typeRep (Proxy @a)) (toDyn val) m
+   in req {attributes = RequestAttributes updated}
+
+-- | Look up a typed attribute stored on a 'Request'.
+attribute :: forall a. Typeable a => Request -> Maybe a
+attribute req =
+  let RequestAttributes m = req.attributes
+   in Map.lookup (typeRep (Proxy @a)) m >>= fromDynamic
+
+-- | Look up a required typed attribute inside 'AskM', aborting with 401 if missing.
+requireAttribute :: forall a env. Typeable a => Request -> AskM env a
+requireAttribute req = case attribute @a req of
+  Just val -> pure val
+  Nothing ->
+    abortUnauthorized
+      ("Missing authenticated context: " <> T.pack (show (typeRep (Proxy @a))))
+
+-- | Remove a typed attribute from a 'Request'.
+deleteAttribute :: forall a. Typeable a => Request -> Request
+deleteAttribute req =
+  let RequestAttributes m = req.attributes
+   in req {attributes = RequestAttributes (Map.delete (typeRep (Proxy @a)) m)}
+
+-- | Extract a Bearer token from the @Authorization@ header, if present and non-empty.
+bearerToken :: Request -> Maybe Text
+bearerToken req = do
+  rawAuth <- header "Authorization" req
+  let stripped = T.strip rawAuth
+  if T.toLower (T.take 7 stripped) == "bearer "
+    then
+      let tok = T.strip (T.drop 7 stripped)
+       in if T.null tok then Nothing else Just tok
+    else Nothing
 
 -- | Typeclass for parsing route/query parameters from 'Text'.
 class FromParam a where

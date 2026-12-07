@@ -114,3 +114,24 @@ spec = describe "Ask.Http.Request & Ask.Http.Response" $ do
     let badPageText = (emptyRequest GET "/books") {Req.queryParams = Map.fromList [("page", Just "abc")]}
     rText <- runAskM () (tryHttpError (pageRequest badPageText))
     either (.status) (const 0) rText `shouldBe` 400
+
+  it "stores, reads, requires, and deletes typed RequestAttributes and extracts Bearer tokens" $ do
+    let req0 = emptyRequest GET "/me"
+    attribute @Int req0 `shouldBe` Nothing
+    missing <- runAskM () (tryHttpError (requireAttribute @Int req0))
+    either (.status) (const 0) missing `shouldBe` 401
+
+    let req1 = withAttribute @Int 42 (withAttribute @Text "alice" req0)
+    attribute @Int req1 `shouldBe` Just 42
+    attribute @Text req1 `shouldBe` Just "alice"
+    resolved <- runAskM () (requireAttribute @Int req1)
+    resolved `shouldBe` 42
+
+    let req2 = deleteAttribute @Int req1
+    attribute @Int req2 `shouldBe` Nothing
+    attribute @Text req2 `shouldBe` Just "alice"
+
+    bearerToken req0 `shouldBe` Nothing
+    bearerToken (req0 {Req.headers = [("Authorization", "Basic abc")]}) `shouldBe` Nothing
+    bearerToken (req0 {Req.headers = [("Authorization", "Bearer   ")]}) `shouldBe` Nothing
+    bearerToken (req0 {Req.headers = [("Authorization", "bearer my-jwt-token")]}) `shouldBe` Just "my-jwt-token"
