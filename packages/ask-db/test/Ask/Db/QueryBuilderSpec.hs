@@ -64,3 +64,17 @@ spec = describe "Ask.Db.QueryBuilder" $ do
       `shouldBe` ( "DELETE FROM \"todos\" WHERE \"priority\" >= $1"
                  , [SqlInteger 3]
                  )
+
+  it "renders SELECT COUNT(*) reusing WHERE while stripping ORDER BY, LIMIT, and OFFSET" $ do
+    let q =
+          fromTable "books"
+            & selectCols ["id", "name"]
+            & whereEq "published" True
+            & orderByCol "id" Desc
+            & limitRows 10
+            & offsetRows 20
+
+    renderCount SqliteDialect q
+      `shouldBe` ("SELECT COUNT(*) FROM \"books\" WHERE \"published\" = ?", [SqlBool True])
+    renderCount PostgresDialect q
+      `shouldBe` ("SELECT COUNT(*) FROM \"books\" WHERE \"published\" = $1", [SqlBool True])

@@ -19,17 +19,23 @@ module Ask.Db.QueryBuilder
   , offsetRows
   , quoteIdent
   , renderSelect
+  , renderCount
   , renderInsert
   , renderUpdate
   , renderDelete
   , runSelect
+  , runCount
+  , paginate
+  , runPaginate
   , runInsert
   , runUpdate
   , runDelete
   ) where
 
-import Ask.Db.Connection (DbConnection (..), executeSql, queryRows)
-import Ask.Db.Types (FromSqlRow, SqlDialect (..), SqlValue, ToSqlValue (..))
+import Ask.Core (PageRequest (..), Paginated, mkPaginated, pageOffset)
+import Ask.Db.Connection (DbConnection (..), DbHandle, executeSql, queryOne, queryRows, withDbConnection)
+import Ask.Db.Types (DbError (..), FromSqlRow, SqlDialect (..), SqlRow, SqlValue, ToSqlValue (..), col)
+import Control.Exception (throwIO)
 import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -188,6 +194,13 @@ renderSelect dialect q =
           <> offsetSql
    in (sql, params)
 
+-- | Render a @SELECT COUNT(*)@ query reusing the table and @WHERE@ clauses of a 'SelectQuery'.
+renderCount :: SqlDialect -> SelectQuery -> (Text, [SqlValue])
+renderCount dialect q =
+  let (whereSql, params, _) = renderWhereClause dialect 1 q.conditions
+      sql = "SELECT COUNT(*) FROM " <> quoteIdent q.table <> whereSql
+   in (sql, params)
+
 -- | Render an @INSERT INTO@ statement into dialect-specific SQL and parameters.
 renderInsert :: SqlDialect -> Text -> [(Text, SqlValue)] -> (Text, [SqlValue])
 renderInsert _ tbl [] = ("INSERT INTO " <> quoteIdent tbl <> " DEFAULT VALUES", [])
@@ -241,6 +254,29 @@ runSelect :: FromSqlRow a => DbConnection -> SelectQuery -> IO [a]
 runSelect conn q =
   let (sql, params) = renderSelect conn.dialect q
    in queryRows conn sql params
+
+-- | Count all rows matching a 'SelectQuery' (ignoring @ORDER BY@, @LIMIT@, and @OFFSET@).
+runCount :: DbConnection -> SelectQuery -> IO Int64
+runCount conn q = do
+  let (sql, params) = renderCount conn.dialect q
+  mRow <- queryOne @SqlRow conn sql params
+  case mRow of
+    Nothing -> pure 0
+    Just row -> case col @Int64 0 row of
+      Left err -> throwIO (DbDecodeError err)
+      Right n -> pure n
+
+-- | Execute a paginated query on a 'DbConnection' returning items and 'Ask.Core.PageMeta'.
+paginate :: FromSqlRow a => DbConnection -> SelectQuery -> PageRequest -> IO (Paginated a)
+paginate conn q req = do
+  totalCount <- runCount conn q
+  let pagedQuery = offsetRows (pageOffset req) (limitRows req.perPage q)
+  rows <- runSelect conn pagedQuery
+  pure (mkPaginated req totalCount rows)
+
+-- | Convenience wrapper running 'paginate' against a 'DbHandle'.
+runPaginate :: FromSqlRow a => DbHandle -> SelectQuery -> PageRequest -> IO (Paginated a)
+runPaginate db q req = withDbConnection db (\conn -> paginate conn q req)
 
 -- | Execute an @INSERT@ on a 'DbConnection' and return rows affected.
 runInsert :: DbConnection -> Text -> [(Text, SqlValue)] -> IO Int64

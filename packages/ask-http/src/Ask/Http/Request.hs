@@ -12,12 +12,21 @@ module Ask.Http.Request
   , requireParam
   , queryParam
   , queryParamAs
+  , pageRequestWith
+  , pageRequest
   , header
   , jsonBody
   , validatedJsonBody
   ) where
 
-import Ask.Core (AskM, abortBadRequest)
+import Ask.Core
+  ( AskM
+  , PageRequest
+  , PaginationConfig
+  , abortBadRequest
+  , defaultPaginationConfig
+  , mkPageRequest
+  )
 import Ask.Validation (Validation, ValidationErrors, validateOrAbort)
 import Data.Aeson (FromJSON)
 import Data.Aeson qualified as Aeson
@@ -165,6 +174,23 @@ queryParamAs :: FromParam a => Text -> Request -> Either Text (Maybe a)
 queryParamAs name req = case queryParam name req of
   Nothing -> Right Nothing
   Just raw -> Just <$> parseParam raw
+
+-- | Parse and validate @?page=@ and @?per_page=@ query parameters with custom bounds.
+pageRequestWith :: PaginationConfig -> Request -> AskM env PageRequest
+pageRequestWith cfg req = do
+  mPage <- case queryParamAs @Int "page" req of
+    Left errMsg -> abortBadRequest ("Invalid 'page' parameter: " <> errMsg)
+    Right val -> pure val
+  mPerPage <- case queryParamAs @Int "per_page" req of
+    Left errMsg -> abortBadRequest ("Invalid 'per_page' parameter: " <> errMsg)
+    Right val -> pure val
+  case mkPageRequest cfg mPage mPerPage of
+    Left errMsg -> abortBadRequest errMsg
+    Right pageReq -> pure pageReq
+
+-- | Parse and validate @?page=@ and @?per_page=@ query parameters using 'defaultPaginationConfig'.
+pageRequest :: Request -> AskM env PageRequest
+pageRequest = pageRequestWith defaultPaginationConfig
 
 -- | Look up a case-insensitive HTTP request header.
 header :: CI BS.ByteString -> Request -> Maybe Text

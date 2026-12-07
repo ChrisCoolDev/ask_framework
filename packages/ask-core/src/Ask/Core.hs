@@ -3,6 +3,7 @@ module Ask.Core
   , module Ask.Core.Monad
   , module Ask.Core.DI
   , module Ask.Core.Container
+  , module Ask.Core.Pagination
   , module Ask.Core.Error
   , module Ask.Core.Config
   , module Ask.Core.Logger
@@ -14,6 +15,7 @@ import Ask.Core.DI
 import Ask.Core.Error
 import Ask.Core.Logger
 import Ask.Core.Monad
+import Ask.Core.Pagination
 
 -- | Current version of the Ask framework.
 askVersion :: String
