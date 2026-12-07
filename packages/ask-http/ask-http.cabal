@@ -58,6 +58,9 @@ library
     , wai               >=3.2  && <3.3
     , warp              >=3.3  && <3.5
 
+  if !os(windows)
+    build-depends: unix >=2.7 && <2.9
+
 test-suite ask-http-test
   import:         warnings
   type:           exitcode-stdio-1.0

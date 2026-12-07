@@ -1,11 +1,18 @@
 module Ask.Core.Logger
   ( LogLevel (..)
+  , LogFormat (..)
   , LogEntry (..)
   , Logger (..)
+  , parseLogFormat
+  , parseLogLevel
   , formatLogText
   , formatLogJson
   , mkStdoutLogger
   , mkJsonLogger
+  , newFastLogger
+  , withFastLogger
+  , mkFastStdoutLogger
+  , mkFastJsonLogger
   , mkNoopLogger
   , mkMemoryLogger
   , writeLog
@@ -22,6 +29,7 @@ module Ask.Core.Logger
 
 import Ask.Core.DI (Has, inject)
 import Ask.Core.Monad (AskM, liftIO)
+import Control.Exception (bracket)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
@@ -33,6 +41,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime, defaultTimeLocale, formatTime, getCurrentTime)
 import System.IO (hFlush, stdout)
+import System.Log.FastLogger qualified as FL
 
 -- | Minimum severity threshold for emitted log entries.
 data LogLevel
@@ -41,6 +50,28 @@ data LogLevel
   | Warn
   | Error
   deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+-- | Output encoding format for structured loggers.
+data LogFormat
+  = LogText
+  | LogJson
+  deriving stock (Eq, Show)
+
+-- | Parse a textual log format (@"json"@ -> 'LogJson', anything else -> 'LogText').
+parseLogFormat :: Text -> LogFormat
+parseLogFormat raw = case T.toLower (T.strip raw) of
+  "json" -> LogJson
+  _ -> LogText
+
+-- | Parse a textual log level (case-insensitive).
+parseLogLevel :: Text -> Maybe LogLevel
+parseLogLevel raw = case T.toLower (T.strip raw) of
+  "debug" -> Just Debug
+  "info" -> Just Info
+  "warn" -> Just Warn
+  "warning" -> Just Warn
+  "error" -> Just Error
+  _ -> Nothing
 
 -- | Structured log record passed to a 'Logger' handle.
 data LogEntry = LogEntry
@@ -117,6 +148,36 @@ mkJsonLogger minLvl =
         TIO.putStrLn (formatLogJson entry)
         hFlush stdout
     }
+
+-- | Create a buffered, non-blocking stdout 'Logger' backed by @fast-logger@,
+-- returning the 'Logger' and a cleanup/flush action.
+newFastLogger :: LogFormat -> LogLevel -> IO (Logger, IO ())
+newFastLogger fmt minLvl = do
+  loggerSet <- FL.newStdoutLoggerSet FL.defaultBufSize
+  let formatter = case fmt of
+        LogText -> formatLogText
+        LogJson -> formatLogJson
+      logger =
+        Logger
+          { minLevel = minLvl
+          , emit = \entry ->
+              FL.pushLogStrLn loggerSet (FL.toLogStr (formatter entry))
+          }
+  pure (logger, FL.rmLoggerSet loggerSet)
+
+-- | Run an action with a non-blocking @fast-logger@ stdout 'Logger', flushing
+-- and releasing its buffers on exit.
+withFastLogger :: LogFormat -> LogLevel -> (Logger -> IO a) -> IO a
+withFastLogger fmt minLvl action =
+  bracket (newFastLogger fmt minLvl) snd (action . fst)
+
+-- | Create a non-blocking text stdout logger and its cleanup action.
+mkFastStdoutLogger :: LogLevel -> IO (Logger, IO ())
+mkFastStdoutLogger = newFastLogger LogText
+
+-- | Create a non-blocking JSON stdout logger and its cleanup action.
+mkFastJsonLogger :: LogLevel -> IO (Logger, IO ())
+mkFastJsonLogger = newFastLogger LogJson
 
 -- | Silent logger suitable for tests or disabled logging.
 mkNoopLogger :: Logger

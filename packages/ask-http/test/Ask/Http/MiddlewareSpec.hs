@@ -18,9 +18,10 @@ import Ask.Http.Middleware
 import Ask.Http.Request (HttpMethod (..), emptyRequest)
 import Ask.Http.Request qualified as Req
 import Ask.Http.Response (Response (..), text, withHeader)
+import Control.Exception (SomeException, try)
 import Data.Aeson (Value (..), object)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Test.Hspec (Spec, describe, it, shouldBe)
+import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
 
 newtype TestEnv = TestEnv
   { logger :: Logger
@@ -120,3 +121,22 @@ spec = describe "Ask.Http.Middleware" $ do
     res422 <- runAskM () (mw422 req422)
     res422.status `shouldBe` 422
     lookup "Access-Control-Allow-Origin" res422.headers `shouldBe` Just "*"
+
+  it "logs unexpected exceptions at Error level with status 500 before rethrowing" $ do
+    (memLogger, readLogs) <- mkMemoryLogger Debug
+    let env = TestEnv {logger = memLogger}
+        boomHandler = requestLoggerMiddleware (\_ -> liftIO (ioError (userError "boom db")))
+    res <- try @SomeException (runAskM env (boomHandler (emptyRequest GET "/explode")))
+    case res of
+      Left _ -> pure ()
+      Right _ -> fail "expected SomeException to propagate"
+    entries <- readLogs
+    length entries `shouldBe` 1
+    case entries of
+      [e] -> do
+        e.level `shouldBe` Error
+        e.message `shouldBe` "Unhandled HTTP exception"
+        lookup "status" e.fields `shouldBe` Just (Number 500)
+        lookup "path" e.fields `shouldBe` Just (String "/explode")
+        lookup "error" e.fields `shouldSatisfy` (/= Nothing)
+      _ -> fail "expected 1 error log entry"
