@@ -327,6 +327,25 @@ renderNewProjectFiles projectName =
             , "    packages/ask"
             ]
         )
+      , ( ".gitignore"
+        , T.unlines
+            [ "dist-newstyle/"
+            , "cabal.project.local*"
+            , ".cabal/"
+            , "*.hi"
+            , "*.o"
+            , "*.dyn_hi"
+            , "*.dyn_o"
+            , "*.sqlite"
+            , "*.sqlite3"
+            , "*.sqlite*-*"
+            , "*.db"
+            , "*.db-*"
+            , ".env"
+            , ".env.local"
+            , ".DS_Store"
+            ]
+        )
       , ( ".env.example"
         , T.unlines
             [ "APP_PORT=8080"
