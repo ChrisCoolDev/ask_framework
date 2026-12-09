@@ -42,4 +42,22 @@ spec = describe "Ask.Core.Container" $ do
     res <- try @ContainerError (runAskM container (resolve @ServiceB) >>= evaluate)
     case res of
       Left (MissingDependency depName) -> depName `shouldBe` "ServiceB"
+      Left err -> fail ("expected MissingDependency, got: " <> show err)
       Right _ -> fail "expected MissingDependency"
+
+  it "checks hasDep and validates multiple missing dependencies at once" $ do
+    container <- buildContainer emptyContainer (singleton (RepoA {getLabel = "ok"}))
+    hasDep @RepoA container `shouldBe` True
+    hasDep @ServiceB container `shouldBe` False
+
+    validateContainer [requireDep @RepoA] container `shouldBe` Right ()
+    validateContainer [requireDep @RepoA, requireDep @ServiceB, requireDep @Int] container
+      `shouldBe` Left ["ServiceB", "Int"]
+
+    validateContainerIO [requireDep @RepoA] container
+
+    singleErr <- try @ContainerError (validateContainerIO [requireDep @ServiceB] container)
+    singleErr `shouldBe` Left (MissingDependency "ServiceB")
+
+    multiErr <- try @ContainerError (validateContainerIO [requireDep @ServiceB, requireDep @Int] container)
+    multiErr `shouldBe` Left (MissingDependencies ["ServiceB", "Int"])

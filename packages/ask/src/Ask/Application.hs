@@ -1,3 +1,5 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
+
 module Ask.Application
   ( ServiceProvider (..)
   , emptyProvider
@@ -24,7 +26,9 @@ module Ask.Application
   , register
   , registerProvider
   , registerProviders
+  , requireDependency
   , useRoutes
+  , useRoutesWith
   , compiledRouter
   , formatRoutesTable
   , printRoutes
@@ -37,6 +41,7 @@ import Ask.Core
   ( Config
   , Container
   , ContainerBuilder
+  , DependencyCheck
   , LogFormat (..)
   , LogLevel (..)
   , Logger
@@ -50,7 +55,9 @@ import Ask.Core
   , parseLogFormat
   , parseLogLevel
   , registerValue
+  , requireDep
   , resolveDepIO
+  , validateContainerIO
   , withFastLogger
   , writeLog
   )
@@ -77,6 +84,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Data.Typeable (Typeable)
 import Network.Wai qualified as Wai
 import System.Environment (getArgs)
 
@@ -105,7 +113,9 @@ data AskApp = AskApp
   , logLevel :: !(Maybe LogLevel)
   , middlewares :: ![Middleware Container]
   , providers :: ![ServiceProvider]
+  , requiredDeps :: ![DependencyCheck]
   , appRoutes :: !(RouteBuilder Container ())
+  , routeFactories :: ![Container -> IO (RouteBuilder Container ())]
   , migrationsDir :: !(Maybe FilePath)
   , dbOpener :: !(Maybe (Config -> IO DbHandle))
   }
@@ -154,7 +164,9 @@ defaultAskApp =
     , logLevel = Nothing
     , middlewares = defaultMiddlewares
     , providers = []
+    , requiredDeps = []
     , appRoutes = pure ()
+    , routeFactories = []
     , migrationsDir = Just "migrations"
     , dbOpener = Nothing
     }
@@ -220,8 +232,19 @@ registerProvider provider =
 registerProviders :: [ServiceProvider] -> AppBuilder ()
 registerProviders = mapM_ registerProvider
 
+-- | Declare a dependency type @a@ that must be present in the 'Container' at boot time.
+requireDependency :: forall a. Typeable a => AppBuilder ()
+requireDependency =
+  modifyApp $ \app -> app {requiredDeps = app.requiredDeps <> [requireDep @a]}
+
 useRoutes :: RouteBuilder Container () -> AppBuilder ()
 useRoutes r = modifyApp $ \app -> app {appRoutes = app.appRoutes >> r}
+
+-- | Register routes constructed once at boot from the resolved 'Container',
+-- enabling zero-lookup controller factories that fail fast on missing services.
+useRoutesWith :: (Container -> IO (RouteBuilder Container ())) -> AppBuilder ()
+useRoutesWith factory =
+  modifyApp $ \app -> app {routeFactories = app.routeFactories <> [factory]}
 
 -- | Compile all provider routes and application routes into a single 'Router'.
 compiledRouter :: AskApp -> Router Container
@@ -264,10 +287,15 @@ withBootedAppWith app cfg logger action = do
           , gracefulShutdownTimeout = shutdownTimeout
           }
       baseSeed = registerValue cfg (registerValue logger emptyContainer)
-      router = compiledRouter app
       bootWithSeed seed = do
         container <- buildContainer seed (mapM_ (.register) app.providers)
-        let waiApp = toWaiApplicationWith srvCfg container app.middlewares router
+        validateContainerIO app.requiredDeps container
+        factoryBuilders <- mapM ($ container) app.routeFactories
+        let router = buildRouter $ do
+              mapM_ (.routes) app.providers
+              app.appRoutes
+              sequence_ factoryBuilders
+            waiApp = toWaiApplicationWith srvCfg container app.middlewares router
         action
           BootedApp
             { serverConfig = srvCfg

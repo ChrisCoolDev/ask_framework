@@ -1,10 +1,17 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
+
 module Ask.Core.Container
   ( Container
   , ContainerError (..)
   , emptyContainer
   , registerValue
   , lookupDep
+  , hasDep
   , resolveDepIO
+  , DependencyCheck (..)
+  , requireDep
+  , validateContainer
+  , validateContainerIO
   , App
   , resolve
   , tryResolve
@@ -23,7 +30,7 @@ import Control.Monad.IO.Class (MonadIO (..))
 import Data.Dynamic (Dynamic, fromDynamic, toDyn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -32,9 +39,10 @@ import Data.Typeable (TypeRep, Typeable, typeRep)
 -- | Runtime type-indexed service container inspired by Laravel's IoC container.
 newtype Container = Container (Map TypeRep Dynamic)
 
--- | Exception thrown when a requested service is missing from the 'Container'.
+-- | Exception thrown when requested service(s) are missing from the 'Container'.
 data ContainerError
   = MissingDependency !Text
+  | MissingDependencies ![Text]
   deriving stock (Eq, Show)
 
 instance Exception ContainerError where
@@ -42,6 +50,10 @@ instance Exception ContainerError where
     "Missing dependency in Ask Container: "
       <> T.unpack depName
       <> ". Make sure it is registered in AppServiceProvider (or a ServiceProvider)."
+  displayException (MissingDependencies depNames) =
+    "Missing dependencies in Ask Container: "
+      <> T.unpack (T.intercalate ", " depNames)
+      <> ". Make sure they are registered in AppServiceProvider (or a ServiceProvider)."
 
 -- | An empty 'Container'.
 emptyContainer :: Container
@@ -58,11 +70,42 @@ lookupDep (Container m) = do
   dyn <- Map.lookup (typeRep (Proxy @a)) m
   fromDynamic dyn
 
+-- | Check whether a dependency of type @a@ is registered in the 'Container'.
+hasDep :: forall a. Typeable a => Container -> Bool
+hasDep (Container m) = Map.member (typeRep (Proxy @a)) m
+
 -- | Resolve a dependency in 'IO', throwing 'ContainerError' if it is not registered.
 resolveDepIO :: forall a. Typeable a => Container -> IO a
 resolveDepIO c = case lookupDep @a c of
   Just val -> pure val
   Nothing -> throwIO (MissingDependency (T.pack (show (typeRep (Proxy @a)))))
+
+-- | Declarative requirement check evaluated against a booted 'Container'.
+newtype DependencyCheck = DependencyCheck
+  { checkDep :: Container -> Maybe Text
+  }
+
+-- | Require a dependency of type @a@ to exist in the 'Container' at boot time.
+requireDep :: forall a. Typeable a => DependencyCheck
+requireDep =
+  DependencyCheck $ \c ->
+    if hasDep @a c
+      then Nothing
+      else Just (T.pack (show (typeRep (Proxy @a))))
+
+-- | Validate a list of 'DependencyCheck's against a 'Container', collecting all missing types.
+validateContainer :: [DependencyCheck] -> Container -> Either [Text] ()
+validateContainer checks c =
+  case mapMaybe (\chk -> chk.checkDep c) checks of
+    [] -> Right ()
+    missing -> Left missing
+
+-- | Validate a 'Container' in 'IO', throwing 'MissingDependency' or 'MissingDependencies' on failure.
+validateContainerIO :: [DependencyCheck] -> Container -> IO ()
+validateContainerIO checks c = case validateContainer checks c of
+  Right () -> pure ()
+  Left [single] -> throwIO (MissingDependency single)
+  Left many -> throwIO (MissingDependencies many)
 
 instance {-# OVERLAPPING #-} Has Container Container where
   getDep = id
