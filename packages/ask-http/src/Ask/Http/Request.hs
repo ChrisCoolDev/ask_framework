@@ -7,6 +7,7 @@ module Ask.Http.Request
   , methodToByteString
   , RequestAttributes
   , emptyAttributes
+  , insertAttribute
   , BodyStream (..)
   , Request (..)
   , splitPathSegments
@@ -80,9 +81,9 @@ data HttpMethod
   | HEAD
   deriving stock (Eq, Ord, Show, Read, Enum, Bounded)
 
--- | Parse an HTTP method from raw bytes.
+-- | Parse an HTTP method from raw bytes (fast-path for standard uppercase verbs).
 methodFromByteString :: BS.ByteString -> Maybe HttpMethod
-methodFromByteString raw = case CI.mk raw of
+methodFromByteString raw = case raw of
   "GET" -> Just GET
   "POST" -> Just POST
   "PUT" -> Just PUT
@@ -90,7 +91,15 @@ methodFromByteString raw = case CI.mk raw of
   "DELETE" -> Just DELETE
   "OPTIONS" -> Just OPTIONS
   "HEAD" -> Just HEAD
-  _ -> Nothing
+  _ -> case CI.mk raw of
+    "GET" -> Just GET
+    "POST" -> Just POST
+    "PUT" -> Just PUT
+    "PATCH" -> Just PATCH
+    "DELETE" -> Just DELETE
+    "OPTIONS" -> Just OPTIONS
+    "HEAD" -> Just HEAD
+    _ -> Nothing
 
 -- | Render an 'HttpMethod' as 'Text'.
 methodToText :: HttpMethod -> Text
@@ -131,10 +140,10 @@ instance Show BodyStream where
 data Request = Request
   { method :: !HttpMethod
   , rawMethod :: !BS.ByteString
-  , path :: !Text
+  , path :: Text
   , pathSegments :: ![Text]
   , headers :: ![(CI BS.ByteString, BS.ByteString)]
-  , queryParams :: !(Map Text (Maybe Text))
+  , queryParams :: Map Text (Maybe Text)
   , routeParams :: !(Map Text Text)
   , body :: !BSL.ByteString
   , bodySource :: !(Maybe BodyStream)
@@ -183,12 +192,14 @@ emptyRequest m rawPath =
         , attributes = emptyAttributes
         }
 
+-- | Insert (or replace) a typed value in a 'RequestAttributes' vault.
+insertAttribute :: forall a. Typeable a => a -> RequestAttributes -> RequestAttributes
+insertAttribute val (RequestAttributes m) =
+  RequestAttributes (Map.insert (typeRep (Proxy @a)) (toDyn val) m)
+
 -- | Attach (or replace) a typed attribute on a 'Request'.
 withAttribute :: forall a. Typeable a => a -> Request -> Request
-withAttribute val req =
-  let RequestAttributes m = req.attributes
-      updated = Map.insert (typeRep (Proxy @a)) (toDyn val) m
-   in req {attributes = RequestAttributes updated}
+withAttribute val req = req {attributes = insertAttribute val req.attributes}
 
 -- | Look up a typed attribute stored on a 'Request'.
 attribute :: forall a. Typeable a => Request -> Maybe a

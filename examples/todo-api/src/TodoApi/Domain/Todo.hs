@@ -7,7 +7,7 @@ module TodoApi.Domain.Todo
   ) where
 
 import Ask
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON, ToJSON (..), defaultOptions, genericToEncoding)
 import Data.Int (Int64)
 import Data.Text (Text)
 import GHC.Generics (Generic)
@@ -19,7 +19,10 @@ data Todo = Todo
   , completed :: !Bool
   }
   deriving stock (Eq, Show, Generic)
-  deriving anyclass (FromJSON, ToJSON)
+  deriving anyclass (FromJSON)
+
+instance ToJSON Todo where
+  toEncoding = genericToEncoding defaultOptions
 
 instance FromSqlRow Todo where
   fromSqlRow row =
@@ -34,7 +37,10 @@ data CreateTodoInput = CreateTodoInput
   , description :: !(Maybe Text)
   }
   deriving stock (Eq, Show, Generic)
-  deriving anyclass (FromJSON, ToJSON)
+  deriving anyclass (FromJSON)
+
+instance ToJSON CreateTodoInput where
+  toEncoding = genericToEncoding defaultOptions
 
 data UpdateTodoInput = UpdateTodoInput
   { title :: !(Maybe Text)
@@ -42,7 +48,10 @@ data UpdateTodoInput = UpdateTodoInput
   , completed :: !(Maybe Bool)
   }
   deriving stock (Eq, Show, Generic)
-  deriving anyclass (FromJSON, ToJSON)
+  deriving anyclass (FromJSON)
+
+instance ToJSON UpdateTodoInput where
+  toEncoding = genericToEncoding defaultOptions
 
 validateCreateTodo :: CreateTodoInput -> Validation ValidationErrors CreateTodoInput
 validateCreateTodo raw =

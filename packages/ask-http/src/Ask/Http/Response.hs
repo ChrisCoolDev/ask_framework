@@ -26,24 +26,28 @@ import Ask.Core (AskM)
 import Data.Aeson (ToJSON)
 import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as BSB
 import Data.ByteString.Lazy qualified as BSL
 import Data.CaseInsensitive (CI)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
 import Network.Wai qualified as Wai
 
--- | Streaming or zero-copy file response payload.
+-- | Streaming, builder-backed, or zero-copy file response payload.
 data ResponseStreamBody
   = StreamChunks !((BS.ByteString -> IO ()) -> IO () -> IO ())
   | StreamFile !FilePath !(Maybe Wai.FilePart)
+  | StreamBuilder !BSB.Builder
 
 instance Show ResponseStreamBody where
   show (StreamChunks _) = "StreamChunks <writer>"
   show (StreamFile path mPart) = "StreamFile " ++ show path ++ " " ++ show mPart
+  show (StreamBuilder _) = "StreamBuilder <builder>"
 
 instance Eq ResponseStreamBody where
   StreamFile p1 m1 == StreamFile p2 m2 =
     p1 == p2 && eqMaybeFilePart m1 m2
+  StreamBuilder _ == StreamBuilder _ = True
   _ == _ = False
 
 eqMaybeFilePart :: Maybe Wai.FilePart -> Maybe Wai.FilePart -> Bool
@@ -58,7 +62,7 @@ eqMaybeFilePart _ _ = False
 data Response = Response
   { status :: !Int
   , headers :: ![(CI BS.ByteString, BS.ByteString)]
-  , body :: !BSL.ByteString
+  , body :: BSL.ByteString
   , streamBody :: !(Maybe ResponseStreamBody)
   }
   deriving stock (Eq, Show)
@@ -80,22 +84,24 @@ noContentResponse = emptyResponse 204
 -- | Build a JSON response with @Content-Type: application/json; charset=utf-8@.
 jsonResponse :: ToJSON a => Int -> a -> Response
 jsonResponse code payload =
-  Response
-    { status = code
-    , headers = [("Content-Type", "application/json; charset=utf-8")]
-    , body = Aeson.encode payload
-    , streamBody = Nothing
-    }
+  let enc = Aeson.fromEncoding (Aeson.toEncoding payload)
+   in Response
+        { status = code
+        , headers = [("Content-Type", "application/json; charset=utf-8")]
+        , body = BSB.toLazyByteString enc
+        , streamBody = Just (StreamBuilder enc)
+        }
 
 -- | Build a plain text response with @Content-Type: text/plain; charset=utf-8@.
 textResponse :: Int -> Text -> Response
 textResponse code content =
-  Response
-    { status = code
-    , headers = [("Content-Type", "text/plain; charset=utf-8")]
-    , body = BSL.fromStrict (TE.encodeUtf8 content)
-    , streamBody = Nothing
-    }
+  let b = TE.encodeUtf8Builder content
+   in Response
+        { status = code
+        , headers = [("Content-Type", "text/plain; charset=utf-8")]
+        , body = BSB.toLazyByteString b
+        , streamBody = Just (StreamBuilder b)
+        }
 
 -- | Build a chunked streaming response backed by WAI @responseStream@.
 streamResponse ::

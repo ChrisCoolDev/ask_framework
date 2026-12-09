@@ -6,14 +6,17 @@ import Ask.Core (HttpError (..), PageRequest (..), runAskM, tryHttpError)
 import Ask.Http.Request
 import Ask.Http.Request qualified as Req
 import Ask.Http.Response
+import Ask.Http.Server (toWaiResponse)
 import Control.Exception (bracket)
 import Data.Aeson (FromJSON, ToJSON, Value (..), decode, encode, object, (.=))
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as BSB
 import Data.ByteString.Lazy qualified as BSL
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import GHC.Generics (Generic)
+import Network.Wai.Internal qualified as WaiI
 import System.Directory (doesFileExist, getTemporaryDirectory, removeFile)
 import System.IO (hClose, openTempFile)
 import Test.Hspec (Spec, describe, it, shouldBe)
@@ -178,3 +181,15 @@ spec = describe "Ask.Http.Request & Ask.Http.Response" $ do
     let fRes = fileResponse 200 "text/plain" "/tmp/demo.txt"
     fRes.status `shouldBe` 200
     lookup "Content-Type" fRes.headers `shouldBe` Just "text/plain"
+
+    -- Verify StreamBuilder-backed jsonResponse / textResponse work both via res.body and toWaiResponse
+    let jRes = jsonResponse 201 (object ["ok" .= True])
+        tRes = textResponse 200 "hello builder"
+    decode @Value jRes.body `shouldBe` Just (object ["ok" .= True])
+    tRes.body `shouldBe` "hello builder"
+    case toWaiResponse jRes of
+      WaiI.ResponseBuilder _ _ b -> decode @Value (BSB.toLazyByteString b) `shouldBe` Just (object ["ok" .= True])
+      _ -> fail "expected Wai.ResponseBuilder for jsonResponse"
+    case toWaiResponse tRes of
+      WaiI.ResponseBuilder _ _ b -> BSB.toLazyByteString b `shouldBe` "hello builder"
+      _ -> fail "expected Wai.ResponseBuilder for textResponse"
