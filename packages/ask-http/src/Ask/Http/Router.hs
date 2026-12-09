@@ -20,6 +20,7 @@ module Ask.Http.Router
   , patch
   , delete
   , options
+  , head_
   , group
   , useMiddleware
   , withMiddlewares
@@ -30,17 +31,26 @@ module Ask.Http.Router
 import Ask.Core (Container)
 import Ask.Http.Middleware (Handler, Middleware, applyMiddlewares)
 import Ask.Http.Request (HttpMethod (..), splitPathSegments)
+import Ask.Http.Response (Response (..))
+import Data.ByteString.Lazy qualified as BSL
 import Data.List (nub, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
+data RouteLeaf env = RouteLeaf
+  { paramNames :: ![Text]
+  , routePath :: !Text
+  , handler :: !(Handler env)
+  }
+
 data RouteNode env = RouteNode
-  { handlers :: !(Map HttpMethod (Handler env))
+  { handlers :: !(Map HttpMethod (RouteLeaf env))
   , staticChildren :: !(Map Text (RouteNode env))
-  , paramChild :: !(Maybe (Text, RouteNode env))
-  , wildcardChild :: !(Maybe (Text, RouteNode env))
+  , paramChild :: !(Maybe (RouteNode env))
+  , wildcardChild :: !(Maybe (RouteNode env))
   }
 
 emptyNode :: RouteNode env
@@ -128,27 +138,38 @@ buildRouter (RouteBuilder runB) =
    in Router (foldl' insertSpec emptyNode orderedRoutes)
 
 insertSpec :: RouteNode env -> RouteSpec env -> RouteNode env
-insertSpec node spec = insertSegs node spec.segments spec.method spec.handler
+insertSpec node spec =
+  let routePath = "/" <> T.intercalate "/" spec.segments
+   in insertSegs node spec.segments [] routePath spec.method spec.handler
 
-insertSegs :: RouteNode env -> [Text] -> HttpMethod -> Handler env -> RouteNode env
-insertSegs node [] m h =
-  node {handlers = Map.insert m h node.handlers}
-insertSegs node (seg : rest) m h = case T.uncons seg of
+insertSegs ::
+  RouteNode env ->
+  [Text] ->
+  [Text] ->
+  Text ->
+  HttpMethod ->
+  Handler env ->
+  RouteNode env
+insertSegs node [] revParamNames rPath m h =
+  let leaf =
+        RouteLeaf
+          { paramNames = reverse revParamNames
+          , routePath = rPath
+          , handler = h
+          }
+   in node {handlers = Map.insert m leaf node.handlers}
+insertSegs node (seg : rest) revParamNames rPath m h = case T.uncons seg of
   Just (':', paramName) ->
-    let existing = case node.paramChild of
-          Just (_, child) -> child
-          Nothing -> emptyNode
-        updated = insertSegs existing rest m h
-     in node {paramChild = Just (paramName, updated)}
+    let existing = fromMaybe emptyNode node.paramChild
+        updated = insertSegs existing rest (paramName : revParamNames) rPath m h
+     in node {paramChild = Just updated}
   Just ('*', wildcardName) ->
-    let existing = case node.wildcardChild of
-          Just (_, child) -> child
-          Nothing -> emptyNode
-        updated = insertSegs existing [] m h
-     in node {wildcardChild = Just (wildcardName, updated)}
+    let existing = fromMaybe emptyNode node.wildcardChild
+        updated = insertSegs existing [] (wildcardName : revParamNames) rPath m h
+     in node {wildcardChild = Just updated}
   _ ->
     let existing = Map.findWithDefault emptyNode seg node.staticChildren
-        updated = insertSegs existing rest m h
+        updated = insertSegs existing rest revParamNames rPath m h
      in node {staticChildren = Map.insert seg updated node.staticChildren}
 
 -- | Register a route for an arbitrary 'HttpMethod'.
@@ -160,13 +181,14 @@ route m pathPattern handler = do
       spec = RouteSpec {method = m, segments = segs, handler = wrapped}
   putState st {routes = spec : st.routes}
 
-get, post, put, patch, delete, options :: Text -> Handler env -> RouteBuilder env ()
+get, post, put, patch, delete, options, head_ :: Text -> Handler env -> RouteBuilder env ()
 get = route GET
 post = route POST
 put = route PUT
 patch = route PATCH
 delete = route DELETE
 options = route OPTIONS
+head_ = route HEAD
 
 -- | Group nested routes under a shared URL prefix, restoring prefix and
 -- middleware scope when exiting the block.
@@ -254,50 +276,51 @@ combineMatch primary fallback = case primary of
 --
 -- Precedence at each level: static segment > @:param@ > @*wildcard@,
 -- with backtracking when a static prefix does not match deeper segments.
+-- Requests using @HEAD@ automatically fall back to @GET@ handlers (stripping
+-- the response body) when no explicit @HEAD@ route is registered.
 matchRoute :: Router env -> HttpMethod -> [Text] -> RouteMatch env
-matchRoute router m segs = matchNode router.root m segs Map.empty
+matchRoute router m segs = matchNode router.root m segs []
 
-matchNode :: RouteNode env -> HttpMethod -> [Text] -> Map Text Text -> RouteMatch env
-matchNode node m [] params = case Map.lookup m node.handlers of
-  Just h -> RouteFound params h
-  Nothing ->
-    if Map.null node.handlers
-      then RouteNotFound
-      else MethodNotAllowed (Map.keys node.handlers)
-matchNode node m (seg : rest) params =
+buildLeafParams :: RouteLeaf env -> [Text] -> Map Text Text
+buildLeafParams leaf revCaptured =
+  if null leaf.paramNames
+    then Map.empty
+    else Map.fromList (zip leaf.paramNames (reverse revCaptured))
+
+matchNode :: RouteNode env -> HttpMethod -> [Text] -> [Text] -> RouteMatch env
+matchNode node m [] revCaptured = case Map.lookup m node.handlers of
+  Just leaf -> RouteFound (buildLeafParams leaf revCaptured) leaf.handler
+  Nothing
+    | m == HEAD, Just getLeaf <- Map.lookup GET node.handlers ->
+        let headHandler req = (\res -> res {body = BSL.empty, streamBody = Nothing}) <$> getLeaf.handler req
+         in RouteFound (buildLeafParams getLeaf revCaptured) headHandler
+    | Map.null node.handlers -> RouteNotFound
+    | otherwise -> MethodNotAllowed (Map.keys node.handlers)
+matchNode node m (seg : rest) revCaptured =
   let staticResult = case Map.lookup seg node.staticChildren of
         Nothing -> RouteNotFound
-        Just child -> matchNode child m rest params
+        Just child -> matchNode child m rest revCaptured
       paramResult = case node.paramChild of
         Nothing -> RouteNotFound
-        Just (pName, child) ->
-          matchNode child m rest (Map.insert pName seg params)
+        Just child -> matchNode child m rest (seg : revCaptured)
       wildcardResult = case node.wildcardChild of
         Nothing -> RouteNotFound
-        Just (wName, child) ->
+        Just child ->
           let captured = T.intercalate "/" (seg : rest)
-           in matchNode child m [] (Map.insert wName captured params)
+           in matchNode child m [] (captured : revCaptured)
    in combineMatch staticResult (combineMatch paramResult wildcardResult)
 
 -- | List all registered routes in sorted order.
 listRoutes :: Router env -> [RouteInfo]
-listRoutes router = sort (collectNode [] router.root)
+listRoutes router = sort (collectNode router.root)
 
-collectNode :: [Text] -> RouteNode env -> [RouteInfo]
-collectNode segs node =
-  let pathStr = "/" <> T.intercalate "/" segs
-      here =
-        [ RouteInfo {method = m, path = pathStr}
-        | m <- Map.keys node.handlers
+collectNode :: RouteNode env -> [RouteInfo]
+collectNode node =
+  let here =
+        [ RouteInfo {method = m, path = leaf.routePath}
+        | (m, leaf) <- Map.toList node.handlers
         ]
-      fromStatic =
-        concatMap
-          (\(seg, child) -> collectNode (segs <> [seg]) child)
-          (Map.toList node.staticChildren)
-      fromParam = case node.paramChild of
-        Nothing -> []
-        Just (pName, child) -> collectNode (segs <> [":" <> pName]) child
-      fromWildcard = case node.wildcardChild of
-        Nothing -> []
-        Just (wName, child) -> collectNode (segs <> ["*" <> wName]) child
+      fromStatic = concatMap collectNode (Map.elems node.staticChildren)
+      fromParam = maybe [] collectNode node.paramChild
+      fromWildcard = maybe [] collectNode node.wildcardChild
    in here <> fromStatic <> fromParam <> fromWildcard

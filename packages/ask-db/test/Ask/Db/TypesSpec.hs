@@ -3,6 +3,7 @@ module Ask.Db.TypesSpec (spec) where
 import Ask.Db.Types
 import Data.ByteString qualified as BS
 import Data.Int (Int64)
+import Data.Scientific (Scientific)
 import Data.Text (Text)
 import Test.Hspec (Spec, describe, it, shouldBe)
 
@@ -26,6 +27,9 @@ spec = describe "Ask.Db.Types" $ do
     fromSqlValue @Int (toSqlValue (42 :: Int)) `shouldBe` Right 42
     fromSqlValue @Int64 (toSqlValue (99 :: Int64)) `shouldBe` Right 99
     fromSqlValue @Double (toSqlValue (3.5 :: Double)) `shouldBe` Right 3.5
+    fromSqlValue @Scientific (toSqlValue (read "12345678901234567890.0000000001" :: Scientific))
+      `shouldBe` Right (read "12345678901234567890.0000000001" :: Scientific)
+    fromSqlValue @Double (SqlNumeric (read "19.99" :: Scientific)) `shouldBe` Right 19.99
     fromSqlValue @Text (toSqlValue ("ask" :: Text)) `shouldBe` Right "ask"
     fromSqlValue @String (toSqlValue ("ask" :: String)) `shouldBe` Right "ask"
     fromSqlValue @BS.ByteString (toSqlValue ("bin" :: BS.ByteString)) `shouldBe` Right "bin"

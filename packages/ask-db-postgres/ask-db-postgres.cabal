@@ -46,6 +46,7 @@ library
     , bytestring        >=0.11 && <0.13
     , postgresql-libpq  >=0.11 && <0.12
     , resource-pool     >=0.4  && <0.6
+    , scientific        >=0.3.7 && <0.4
     , text              >=2.0  && <2.2
 
 test-suite ask-db-postgres-test
@@ -62,4 +63,5 @@ test-suite ask-db-postgres-test
     , bytestring
     , hspec            >=2.10 && <3
     , postgresql-libpq
+    , scientific
     , text

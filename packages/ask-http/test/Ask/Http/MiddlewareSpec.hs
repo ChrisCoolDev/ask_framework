@@ -15,12 +15,13 @@ import Ask.Core
   , runAskM
   , tryHttpError
   )
+import Ask.Http.ExceptionHandler (ExceptionHandler)
 import Ask.Http.Middleware
-import Ask.Http.Request (HttpMethod (..), emptyRequest, requireAttribute)
+import Ask.Http.Request (HttpMethod (..), emptyRequest, requireAttribute, withAttribute)
 import Ask.Http.Request qualified as Req
-import Ask.Http.Response (Response (..), text, withHeader)
+import Ask.Http.Response (Response (..), jsonResponse, text, withHeader)
 import Control.Exception (SomeException, try)
-import Data.Aeson (Value (..), object)
+import Data.Aeson (Value (..), object, (.=))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
@@ -160,3 +161,42 @@ spec = describe "Ask.Http.Middleware" $ do
     okRes <- runAskM () (mw ((emptyRequest GET "/me") {Req.headers = [("Authorization", "Bearer secret-123")]}))
     okRes.status `shouldBe` 200
     okRes.body `shouldBe` "user-42"
+
+  it "respects custom ExceptionHandler, allowCredentials, exposedHeaders, and 500 CORS headers" $ do
+    let customExHandler :: ExceptionHandler
+        customExHandler _ = jsonResponse 418 (object ["custom" .= True])
+        strictCors =
+          defaultCorsConfig
+            { allowedOrigins = ["https://app.example.com"]
+            , allowCredentials = True
+            , exposedHeaders = ["X-Request-Id", "X-RateLimit-Remaining"]
+            }
+        mw = corsMiddleware strictCors (\_ -> abortNotFound "ignored")
+        req404 =
+          withAttribute customExHandler $
+            (emptyRequest GET "/missing") {Req.headers = [("Origin", "https://app.example.com")]}
+    res404 <- runAskM () (mw req404)
+    res404.status `shouldBe` 418
+    lookup "Access-Control-Allow-Origin" res404.headers `shouldBe` Just "https://app.example.com"
+    lookup "Vary" res404.headers `shouldBe` Just "Origin"
+    lookup "Access-Control-Allow-Credentials" res404.headers `shouldBe` Just "true"
+    lookup "Access-Control-Expose-Headers" res404.headers `shouldBe` Just "X-Request-Id, X-RateLimit-Remaining"
+
+    -- Wildcard CORS must never emit Access-Control-Allow-Credentials: true
+    let wildcardCreds = defaultCorsConfig {allowCredentials = True}
+        mwWildcard = corsMiddleware wildcardCreds (\_ -> text 200 "ok")
+        reqWild = (emptyRequest GET "/ok") {Req.headers = [("Origin", "https://app.example.com")]}
+    resWild <- runAskM () (mwWildcard reqWild)
+    lookup "Access-Control-Allow-Origin" resWild.headers `shouldBe` Just "*"
+    lookup "Access-Control-Allow-Credentials" resWild.headers `shouldBe` Nothing
+
+    -- Unhandled 500 inside defaultMiddlewares logs error AND keeps CORS headers
+    (memLogger, readLogs) <- mkMemoryLogger Debug
+    let env = TestEnv {logger = memLogger}
+        pipeline = applyMiddlewares defaultMiddlewares (\_ -> liftIO (ioError (userError "boom 500")))
+        req500 = (emptyRequest GET "/boom") {Req.headers = [("Origin", "http://localhost:5173")]}
+    res500 <- runAskM env (pipeline req500)
+    res500.status `shouldBe` 500
+    lookup "Access-Control-Allow-Origin" res500.headers `shouldBe` Just "*"
+    entries <- readLogs
+    map (.level) entries `shouldBe` [Error]

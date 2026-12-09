@@ -23,10 +23,11 @@ import Ask.Http.Request
   , methodFromByteString
   , methodToText
   , readBodyBounded
+  , withAttribute
   )
 import Ask.Http.Response (Response (..), ResponseStreamBody (..), jsonResponse, withHeader)
 import Ask.Http.Router (RouteMatch (..), Router, matchRoute)
-import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, toException, try)
 import Data.Bifunctor (bimap)
 import Data.ByteString.Builder qualified as BSB
 import Data.ByteString.Lazy qualified as BSL
@@ -205,9 +206,10 @@ toWaiApplicationWith cfg env globalMiddlewares router waiReq respond = do
   let exHandler = fromMaybe (defaultExceptionHandler cfg.debugMode) cfg.exceptionHandler
   reqOrErr <- fromWaiRequestLazy cfg.maxBodyBytes waiReq
   askRes <- case reqOrErr of
-    Left httpErr -> pure (jsonResponse httpErr.status httpErr)
-    Right req -> do
-      let coreHandler r = case matchRoute router r.method r.pathSegments of
+    Left httpErr -> pure (exHandler (toException httpErr))
+    Right rawReq -> do
+      let req = withAttribute exHandler rawReq
+          coreHandler r = case matchRoute router r.method r.pathSegments of
             RouteFound params handler -> handler (r {routeParams = params})
             MethodNotAllowed allowed ->
               let allowHeader = TE.encodeUtf8 (T.intercalate ", " (map methodToText allowed))
