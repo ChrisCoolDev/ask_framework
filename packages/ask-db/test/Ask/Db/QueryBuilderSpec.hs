@@ -87,3 +87,18 @@ spec = describe "Ask.Db.QueryBuilder" $ do
       `shouldBe` ("INSERT INTO \"books\" (\"title\") VALUES ($1) RETURNING \"id\", \"title\"", [SqlText "Ask"])
     renderInsertReturning PostgresDialect "books" insCols []
       `shouldBe` ("INSERT INTO \"books\" (\"title\") VALUES ($1)", [SqlText "Ask"])
+
+  it "renders whereIn (including safe empty 1 = 0) and escaped whereContains" $ do
+    let qIn = fromTable "users" & whereIn "id" ([1, 2, 3] :: [Int]) & whereEq "active" True
+    renderSelect SqliteDialect qIn
+      `shouldBe` ("SELECT * FROM \"users\" WHERE \"id\" IN (?, ?, ?) AND \"active\" = ?", [SqlInteger 1, SqlInteger 2, SqlInteger 3, SqlBool True])
+    renderSelect PostgresDialect qIn
+      `shouldBe` ("SELECT * FROM \"users\" WHERE \"id\" IN ($1, $2, $3) AND \"active\" = $4", [SqlInteger 1, SqlInteger 2, SqlInteger 3, SqlBool True])
+
+    let qEmptyIn = fromTable "users" & whereIn "id" ([] :: [Int])
+    renderSelect PostgresDialect qEmptyIn
+      `shouldBe` ("SELECT * FROM \"users\" WHERE 1 = 0", [])
+
+    escapeLikePattern "100%_a\\b" `shouldBe` "100\\%\\_a\\\\b"
+    renderSelect PostgresDialect (fromTable "posts" & whereContains "title" "50%_off")
+      `shouldBe` ("SELECT * FROM \"posts\" WHERE \"title\" LIKE $1", [SqlText "%50\\%\\_off%"])

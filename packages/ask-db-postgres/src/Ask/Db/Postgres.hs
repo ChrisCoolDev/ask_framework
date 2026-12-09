@@ -10,6 +10,8 @@ module Ask.Db.Postgres
   , decodePgField
   , decodePgBytea
   , parseAffectedRows
+  , parseInt64BS
+  , parseScientificBS
   ) where
 
 import Ask.Core (Config, getIntOr, getTextOr)
@@ -25,22 +27,27 @@ import Ask.Db.Connection
 import Ask.Db.Types (DbError (..), SqlDialect (..), SqlRow, SqlValue (..))
 import Control.Concurrent (myThreadId)
 import Control.Exception (SomeException, bracket, mask, onException, throwIO, try)
+import Data.Aeson qualified as Aeson
 import Data.Bits (shiftL, (.|.))
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as BSB
 import Data.ByteString.Char8 qualified as BS8
+import Data.ByteString.Lazy qualified as BSL
 import Data.Char (isDigit)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.Maybe (fromMaybe)
 import Data.Pool (Pool)
 import Data.Pool qualified as Pool
-import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific)
+import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific, scientific, toRealFloat)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Time (UTCTime, defaultTimeLocale, formatTime, parseTimeM)
+import Data.UUID.Types qualified as UUID
+import Data.Vector qualified as V
 import Data.Word (Word8)
 import Database.PostgreSQL.LibPQ qualified as PQ
-import Text.Read (readMaybe)
 
 postgresDriverName :: String
 postgresDriverName = "postgres"
@@ -96,12 +103,16 @@ appendConnectTimeout (Just secs) raw
 encodePgParam :: SqlValue -> Maybe (PQ.Oid, BS.ByteString, PQ.Format)
 encodePgParam val = case val of
   SqlNull -> Nothing
-  SqlInteger n -> Just (PQ.Oid 0, BS8.pack (show n), PQ.Text)
-  SqlDouble d -> Just (PQ.Oid 0, BS8.pack (show d), PQ.Text)
+  SqlInteger n -> Just (PQ.Oid 0, BSL.toStrict (BSB.toLazyByteString (BSB.int64Dec n)), PQ.Text)
+  SqlDouble d -> Just (PQ.Oid 0, BSL.toStrict (BSB.toLazyByteString (BSB.doubleDec d)), PQ.Text)
   SqlNumeric s -> Just (PQ.Oid 1700, BS8.pack (formatScientific Fixed Nothing s), PQ.Text)
   SqlText t -> Just (PQ.Oid 0, TE.encodeUtf8 t, PQ.Text)
   SqlBool b -> Just (PQ.Oid 0, if b then "t" else "f", PQ.Text)
   SqlBlob bs -> Just (PQ.Oid 17, bs, PQ.Binary)
+  SqlTimestamp t ->
+    Just (PQ.Oid 1184, BS8.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%QZ" t), PQ.Text)
+  SqlUuid u -> Just (PQ.Oid 2950, UUID.toASCIIBytes u, PQ.Text)
+  SqlJson v -> Just (PQ.Oid 3802, BSL.toStrict (Aeson.encode v), PQ.Text)
 
 -- | Decode PostgreSQL hex-encoded @bytea@ values (@\\x...@) into raw bytes in O(n) time and O(1) stack.
 decodePgBytea :: BS.ByteString -> BS.ByteString
@@ -133,18 +144,137 @@ decodePgBytea raw = case BS.stripPrefix "\\x" raw of
               lo = hexNibbleUnsafe (BS.index bs (idx + 1))
            in Just ((hi `shiftL` 4) .|. lo, idx + 2)
 
+-- | Parse a signed ASCII integer directly from a strict 'BS.ByteString' without
+-- allocating intermediate 'String's, handling full 'Int64' bounds safely.
+parseInt64BS :: BS.ByteString -> Maybe Int64
+parseInt64BS raw = case BS.uncons raw of
+  Nothing -> Nothing
+  Just (w0, rest0)
+    | w0 == 45 -> parseNeg True rest0
+    | w0 == 43 -> parseNeg False rest0
+    | otherwise -> parseNeg False raw
+  where
+    minDiv10 :: Int64
+    minDiv10 = -922337203685477580
+
+    parseNeg :: Bool -> BS.ByteString -> Maybe Int64
+    parseNeg isNeg digitsBs
+      | BS.null digitsBs = Nothing
+      | otherwise = go 0 0
+      where
+        len = BS.length digitsBs
+        maxLastDigit = if isNeg then 8 else 7
+
+        go !acc !idx
+          | idx >= len = Just (if isNeg then acc else negate acc)
+          | otherwise =
+              let w = BS.index digitsBs idx
+               in if w < 48 || w > 57
+                    then Nothing
+                    else
+                      let d = fromIntegral (w - 48) :: Int64
+                       in if acc < minDiv10 || (acc == minDiv10 && d > maxLastDigit)
+                            then Nothing
+                            else go (acc * 10 - d) (idx + 1)
+
+-- | Parse an ASCII decimal/scientific number directly from a strict 'BS.ByteString'.
+parseScientificBS :: BS.ByteString -> Maybe Scientific
+parseScientificBS raw =
+  let len = BS.length raw
+      (isNeg, i0) = case BS.uncons raw of
+        Just (45, _) -> (True, 1)
+        Just (43, _) -> (False, 1)
+        _ -> (False, 0)
+      (!coeff1, !intCount, !i1) = scanDigits 0 0 i0
+      (!coeff2, !fracCount, !i2) =
+        if i1 < len && BS.index raw i1 == 46
+          then scanDigits coeff1 0 (i1 + 1)
+          else (coeff1, 0, i1)
+   in if intCount + fracCount == 0
+        then Nothing
+        else
+          let signedCoeff = if isNeg then negate coeff2 else coeff2
+           in if i2 == len
+                then Just (scientific signedCoeff (negate fracCount))
+                else
+                  let wExp = BS.index raw i2
+                   in if wExp /= 101 && wExp /= 69
+                        then Nothing
+                        else do
+                          expVal <- parseExpInt (i2 + 1) len
+                          Just (scientific signedCoeff (expVal - fracCount))
+  where
+    scanDigits :: Integer -> Int -> Int -> (Integer, Int, Int)
+    scanDigits !acc !cnt !idx
+      | idx >= BS.length raw = (acc, cnt, idx)
+      | otherwise =
+          let w = BS.index raw idx
+           in if w >= 48 && w <= 57
+                then scanDigits (acc * 10 + fromIntegral (w - 48)) (cnt + 1) (idx + 1)
+                else (acc, cnt, idx)
+
+    parseExpInt :: Int -> Int -> Maybe Int
+    parseExpInt !startIdx !len
+      | startIdx >= len = Nothing
+      | otherwise =
+          let (negExp, dStart) = case BS.index raw startIdx of
+                45 -> (True, startIdx + 1)
+                43 -> (False, startIdx + 1)
+                _ -> (False, startIdx)
+           in if dStart >= len
+                then Nothing
+                else goExp negExp 0 dStart len
+
+    goExp :: Bool -> Int -> Int -> Int -> Maybe Int
+    goExp !negExp !acc !idx !len
+      | idx >= len = Just (if negExp then negate acc else acc)
+      | otherwise =
+          let w = BS.index raw idx
+           in if w < 48 || w > 57
+                then Nothing
+                else
+                  let nextAcc = acc * 10 + fromIntegral (w - 48)
+                   in if nextAcc > 1000000
+                        then Nothing
+                        else goExp negExp nextAcc (idx + 1) len
+
+parsePgTimestamp :: BS.ByteString -> Maybe UTCTime
+parsePgTimestamp raw =
+  let rawStr = BS8.unpack raw
+      s = case reverse rawStr of
+        (d2 : d1 : sign : _)
+          | (sign == '+' || sign == '-')
+              && isDigit d1
+              && isDigit d2 -> rawStr ++ "00"
+        _ -> rawStr
+      fmts =
+        [ "%Y-%m-%d %H:%M:%S%Q%z"
+        , "%Y-%m-%d %H:%M:%S%Q"
+        , "%Y-%m-%d %H:%M:%S"
+        , "%Y-%m-%dT%H:%M:%S%Q%z"
+        , "%Y-%m-%dT%H:%M:%S%QZ"
+        ]
+   in foldr (\fmt acc -> case acc of Just _ -> acc; Nothing -> parseTimeM True defaultTimeLocale fmt s) Nothing fmts
+
 -- | Decode a PostgreSQL text-format result field into 'SqlValue' using its column OID.
 decodePgField :: PQ.Oid -> Maybe BS.ByteString -> SqlValue
 decodePgField _ Nothing = SqlNull
 decodePgField (PQ.Oid oid) (Just bs) = case oid of
-  16 -> case BS8.map toLowerAscii bs of
+  16 -> case bs of
     "t" -> SqlBool True
-    "true" -> SqlBool True
-    "1" -> SqlBool True
     "f" -> SqlBool False
+    "true" -> SqlBool True
     "false" -> SqlBool False
+    "1" -> SqlBool True
     "0" -> SqlBool False
-    _ -> SqlText (TE.decodeUtf8Lenient bs)
+    _ -> case BS8.map toLowerAscii bs of
+      "t" -> SqlBool True
+      "true" -> SqlBool True
+      "1" -> SqlBool True
+      "f" -> SqlBool False
+      "false" -> SqlBool False
+      "0" -> SqlBool False
+      _ -> SqlText (TE.decodeUtf8Lenient bs)
   20 -> parseIntOrText bs
   21 -> parseIntOrText bs
   23 -> parseIntOrText bs
@@ -152,30 +282,37 @@ decodePgField (PQ.Oid oid) (Just bs) = case oid of
   701 -> parseDoubleOrText bs
   1700 -> parseNumericOrText bs
   17 -> SqlBlob (decodePgBytea bs)
+  1114 -> parseTimestampOrText bs
+  1184 -> parseTimestampOrText bs
+  2950 -> maybe (SqlText (TE.decodeUtf8Lenient bs)) SqlUuid (UUID.fromASCIIBytes bs)
+  114 -> maybe (SqlText (TE.decodeUtf8Lenient bs)) SqlJson (Aeson.decodeStrict' bs)
+  3802 -> maybe (SqlText (TE.decodeUtf8Lenient bs)) SqlJson (Aeson.decodeStrict' bs)
   _ -> SqlText (TE.decodeUtf8Lenient bs)
   where
     toLowerAscii c
       | c >= 'A' && c <= 'Z' = toEnum (fromEnum c + 32)
       | otherwise = c
 
-    parseIntOrText raw = case readMaybe @Int64 (BS8.unpack raw) of
+    parseIntOrText raw = case parseInt64BS raw of
       Just n -> SqlInteger n
       Nothing -> SqlText (TE.decodeUtf8Lenient raw)
 
-    parseDoubleOrText raw = case readMaybe @Double (BS8.unpack raw) of
-      Just d -> SqlDouble d
+    parseDoubleOrText raw = case parseScientificBS raw of
+      Just s -> SqlDouble (toRealFloat s)
       Nothing -> SqlText (TE.decodeUtf8Lenient raw)
 
-    parseNumericOrText raw = case readMaybe @Scientific (BS8.unpack raw) of
+    parseNumericOrText raw = case parseScientificBS raw of
       Just s -> SqlNumeric s
+      Nothing -> SqlText (TE.decodeUtf8Lenient raw)
+
+    parseTimestampOrText raw = case parsePgTimestamp raw of
+      Just t -> SqlTimestamp t
       Nothing -> SqlText (TE.decodeUtf8Lenient raw)
 
 -- | Parse affected row count from @PQ.cmdTuples@.
 parseAffectedRows :: Maybe BS.ByteString -> Int64
 parseAffectedRows Nothing = 0
-parseAffectedRows (Just bs) =
-  let txt = BS8.unpack (BS8.takeWhile isDigit bs)
-   in fromMaybe 0 (readMaybe txt)
+parseAffectedRows (Just bs) = fromMaybe 0 (parseInt64BS (BS8.takeWhile isDigit bs))
 
 connectionErrorText :: PQ.Connection -> Text -> IO Text
 connectionErrorText conn fallback = do
@@ -208,20 +345,19 @@ expectResult conn (Just res) allowedStatuses = do
 extractRows :: PQ.Result -> IO [SqlRow]
 extractRows res = do
   nRows <- PQ.ntuples res
-  nCols <- PQ.nfields res
+  nColsCol <- PQ.nfields res
+  let nCols = fromEnum nColsCol
   if nRows <= 0 || nCols <= 0
     then pure []
     else do
-      colTypes <- mapM (PQ.ftype res) [0 .. nCols - 1]
-      mapM (extractRow colTypes) [0 .. nRows - 1]
+      colTypes <- V.generateM nCols (PQ.ftype res . PQ.Col . fromIntegral)
+      mapM (extractRow colTypes nCols) [0 .. nRows - 1]
   where
-    extractRow colTypes rowIdx =
-      mapM
-        ( \(colIdx, colOid) -> do
-            mVal <- PQ.getvalue res rowIdx colIdx
-            pure (decodePgField colOid mVal)
-        )
-        (zip [0 ..] colTypes)
+    extractRow colTypes nCols rowIdx =
+      V.generateM nCols $ \colIdx -> do
+        let colOid = V.unsafeIndex colTypes colIdx
+        mVal <- PQ.getvalue res rowIdx (PQ.Col (fromIntegral colIdx))
+        pure (decodePgField colOid mVal)
 
 mkConn :: PQ.Connection -> DbConnection
 mkConn conn =

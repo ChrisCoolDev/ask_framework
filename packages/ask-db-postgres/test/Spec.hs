@@ -5,12 +5,16 @@ import Ask.Db
 import Ask.Db.Postgres
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (try)
+import Data.Aeson (object, (.=))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.Function ((&))
 import Data.Int (Int64)
+import Data.Maybe (fromJust)
 import Data.Scientific (Scientific)
 import Data.Text qualified as T
+import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
+import Data.UUID.Types qualified as UUID
 import Database.PostgreSQL.LibPQ qualified as PQ
 import System.Environment (lookupEnv)
 import Test.Hspec (Spec, describe, hspec, it, shouldBe, shouldSatisfy)
@@ -50,6 +54,12 @@ spec = describe "Ask.Db.Postgres" $ do
     encodePgParam (SqlBool True) `shouldBe` Just (PQ.Oid 0, "t", PQ.Text)
     encodePgParam (SqlBool False) `shouldBe` Just (PQ.Oid 0, "f", PQ.Text)
     encodePgParam (SqlBlob "\x00\xff") `shouldBe` Just (PQ.Oid 17, "\x00\xff", PQ.Binary)
+    let ts = UTCTime (fromGregorian 2026 12 9) (secondsToDiffTime 60)
+        uid = fromJust (UUID.fromText "550e8400-e29b-41d4-a716-446655440000")
+        js = object ["ok" .= True]
+    encodePgParam (SqlTimestamp ts) `shouldBe` Just (PQ.Oid 1184, "2026-12-09T00:01:00Z", PQ.Text)
+    encodePgParam (SqlUuid uid) `shouldBe` Just (PQ.Oid 2950, "550e8400-e29b-41d4-a716-446655440000", PQ.Text)
+    encodePgParam (SqlJson js) `shouldBe` Just (PQ.Oid 3802, "{\"ok\":true}", PQ.Text)
 
   it "decodes PostgreSQL field OIDs, hex bytea, and cmdTuples counts" $ do
     decodePgField (PQ.Oid 23) Nothing `shouldBe` SqlNull
@@ -64,6 +74,24 @@ spec = describe "Ask.Db.Postgres" $ do
       `shouldBe` SqlNumeric (read "12345678901234567890.0000000001" :: Scientific)
     decodePgField (PQ.Oid 17) (Just "\\xdeadbeef") `shouldBe` SqlBlob "\xde\xad\xbe\xef"
     decodePgField (PQ.Oid 25) (Just "Ask") `shouldBe` SqlText "Ask"
+    decodePgField (PQ.Oid 1184) (Just "2026-12-09 00:01:00+00")
+      `shouldBe` SqlTimestamp (UTCTime (fromGregorian 2026 12 9) (secondsToDiffTime 60))
+    decodePgField (PQ.Oid 2950) (Just "550e8400-e29b-41d4-a716-446655440000")
+      `shouldBe` SqlUuid (fromJust (UUID.fromText "550e8400-e29b-41d4-a716-446655440000"))
+    decodePgField (PQ.Oid 3802) (Just "{\"ok\":true}")
+      `shouldBe` SqlJson (object ["ok" .= True])
+
+    parseInt64BS "-9223372036854775808" `shouldBe` Just minBound
+    parseInt64BS "9223372036854775807" `shouldBe` Just maxBound
+    parseInt64BS "9223372036854775808" `shouldBe` Nothing
+    parseInt64BS "-9223372036854775809" `shouldBe` Nothing
+    parseInt64BS "12abc" `shouldBe` Nothing
+    parseInt64BS "" `shouldBe` Nothing
+
+    parseScientificBS "-1.5e-3" `shouldBe` Just (read "-0.0015" :: Scientific)
+    parseScientificBS ".5" `shouldBe` Just (read "0.5" :: Scientific)
+    parseScientificBS "12e" `shouldBe` Nothing
+    parseScientificBS "." `shouldBe` Nothing
 
     decodePgBytea "\\x0001ff" `shouldBe` BS.pack [0, 1, 255]
     decodePgBytea "plain" `shouldBe` "plain"
@@ -111,7 +139,7 @@ spec = describe "Ask.Db.Postgres" $ do
             rid <- runInsertReturningId conn "ask_pg_pool_test" [("name", SqlText "first")]
             rid `shouldBe` 1
             rows <- runSelect @SqlRow conn (fromTable "ask_pg_pool_test" & selectCols ["id", "name"])
-            rows `shouldBe` [[SqlInteger 1, SqlText "first"]]
+            rows `shouldBe` [sqlRow [SqlInteger 1, SqlText "first"]]
 
           -- Verify concurrent pooled queries across multiple worker threads
           mvars <- mapM (\i -> do
@@ -119,7 +147,7 @@ spec = describe "Ask.Db.Postgres" $ do
             _ <- forkIO (withDbConnection db (\conn -> queryOne @SqlRow conn "SELECT $1::int4" [SqlInteger i]) >>= putMVar mv)
             pure mv) [1 .. 8 :: Int64]
           results <- mapM takeMVar mvars
-          results `shouldBe` map (\i -> Just [SqlInteger i]) [1 .. 8 :: Int64]
+          results `shouldBe` map (\i -> Just (sqlRow [SqlInteger i])) [1 .. 8 :: Int64]
 
           withDbConnection db $ \conn ->
             conn.execBatch "DROP TABLE IF EXISTS ask_pg_pool_test;"
