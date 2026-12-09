@@ -1,6 +1,6 @@
 module Ask.Cli.GeneratorSpec (spec) where
 
-import Ask.Cli.Command (Command (..), MakeOptions (..))
+import Ask.Cli.Command (Command (..), MakeOptions (..), ProjectDialect (..), defaultMakeOptions)
 import Ask.Cli.Generator (GeneratorError (..), executeCommand)
 import Control.Exception (bracket, try)
 import Data.List (isSuffixOf)
@@ -33,7 +33,7 @@ spec :: Spec
 spec = describe "Ask.Cli.Generator" $ do
   it "generates a controller without duplicating the Controller suffix and respects --force" $
     withTempDir $ \tmpDir -> do
-      let opts = MakeOptions {namespace = Just "BlogApi", targetDir = tmpDir, force = False}
+      let opts = MakeOptions {namespace = Just "BlogApi", targetDir = tmpDir, force = False, dialect = DialectSqlite}
       out <- executeCommand (CmdMakeController "UserController" opts)
       let expectedPath = tmpDir </> "src/BlogApi/Controllers/UserController.hs"
       out `shouldBe` ["Created " ++ expectedPath]
@@ -51,7 +51,7 @@ spec = describe "Ask.Cli.Generator" $ do
 
   it "generates a complete resource (Domain, Repository, Service, Controller, Migration)" $
     withTempDir $ \tmpDir -> do
-      let opts = MakeOptions {namespace = Just "BlogApi", targetDir = tmpDir, force = False}
+      let opts = MakeOptions {namespace = Just "BlogApi", targetDir = tmpDir, force = False, dialect = DialectSqlite}
       _ <- executeCommand (CmdMakeResource "Post" opts)
 
       doesFileExist (tmpDir </> "src/BlogApi/Domain/Post.hs") `shouldReturn` True
@@ -70,7 +70,7 @@ spec = describe "Ask.Cli.Generator" $ do
 
   it "scaffolds a full new project with ask new" $
     withTempDir $ \tmpDir -> do
-      _ <- executeCommand (CmdNew "my-blog" tmpDir False)
+      _ <- executeCommand (CmdNew "my-blog" tmpDir False DialectSqlite)
       let root = tmpDir </> "my-blog"
       doesFileExist (root </> "my-blog.cabal") `shouldReturn` True
       doesFileExist (root </> "cabal.project") `shouldReturn` True
@@ -92,3 +92,27 @@ spec = describe "Ask.Cli.Generator" $ do
       doesFileExist (root </> "src/MyBlog/Controllers/HealthController.hs") `shouldReturn` True
       doesFileExist (root </> "migrations/.gitkeep") `shouldReturn` True
       doesFileExist (root </> "src/MyBlog/Database/Migrations.hs") `shouldReturn` False
+
+  it "scaffolds PostgreSQL projects and migrations when DialectPostgres is selected" $
+    withTempDir $ \tmpDir -> do
+      _ <- executeCommand (CmdNew "pg-shop" tmpDir False DialectPostgres)
+      let root = tmpDir </> "pg-shop"
+      cabalTxt <- TIO.readFile (root </> "pg-shop.cabal")
+      T.isInfixOf "ask-db-postgres" cabalTxt `shouldBe` True
+      T.isInfixOf "ask-db-sqlite" cabalTxt `shouldBe` False
+
+      appTxt <- TIO.readFile (root </> "src/PgShop/App.hs")
+      T.isInfixOf "postgresFromEnv" appTxt `shouldBe` True
+
+      envTxt <- TIO.readFile (root </> ".env.example")
+      T.isInfixOf "DATABASE_URL=postgres://" envTxt `shouldBe` True
+
+      _ <- executeCommand (CmdMakeResource "Order" (defaultMakeOptions {targetDir = root, dialect = DialectPostgres}))
+      migFiles <- listDirectory (root </> "migrations")
+      let sqlFiles = filter ("_create_orders_table.sql" `isSuffixOf`) migFiles
+      case sqlFiles of
+        [f] -> do
+          sqlTxt <- TIO.readFile (root </> "migrations" </> f)
+          T.isInfixOf "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" sqlTxt `shouldBe` True
+          T.isInfixOf "TIMESTAMPTZ NOT NULL DEFAULT NOW()" sqlTxt `shouldBe` True
+        other -> fail ("expected 1 order migration file, got: " <> show other)
