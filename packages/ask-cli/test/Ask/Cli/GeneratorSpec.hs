@@ -73,11 +73,13 @@ spec = describe "Ask.Cli.Generator" $ do
       _ <- executeCommand (CmdNew "my-blog" tmpDir False DialectSqlite)
       let root = tmpDir </> "my-blog"
       doesFileExist (root </> "my-blog.cabal") `shouldReturn` True
+      cabalTxt <- TIO.readFile (root </> "my-blog.cabal")
+      T.isInfixOf "ask            >=0.1 && <0.2" cabalTxt `shouldBe` True
+      T.isInfixOf "ask-db-sqlite  >=0.1 && <0.2" cabalTxt `shouldBe` True
       doesFileExist (root </> "cabal.project") `shouldReturn` True
       cabalProj <- TIO.readFile (root </> "cabal.project")
-      T.isInfixOf "source-repository-package" cabalProj `shouldBe` True
-      T.isInfixOf "ChrisCoolDev/ask_framework.git" cabalProj `shouldBe` True
-      T.isInfixOf "packages/ask-db-postgres" cabalProj `shouldBe` True
+      T.isInfixOf "packages: ." cabalProj `shouldBe` True
+      T.isInfixOf "source-repository-package" cabalProj `shouldBe` False
       doesFileExist (root </> ".gitignore") `shouldReturn` True
       gitignoreTxt <- TIO.readFile (root </> ".gitignore")
       T.isInfixOf "dist-newstyle/" gitignoreTxt `shouldBe` True
@@ -98,7 +100,7 @@ spec = describe "Ask.Cli.Generator" $ do
       _ <- executeCommand (CmdNew "pg-shop" tmpDir False DialectPostgres)
       let root = tmpDir </> "pg-shop"
       cabalTxt <- TIO.readFile (root </> "pg-shop.cabal")
-      T.isInfixOf "ask-db-postgres" cabalTxt `shouldBe` True
+      T.isInfixOf "ask-db-postgres >=0.1 && <0.2" cabalTxt `shouldBe` True
       T.isInfixOf "ask-db-sqlite" cabalTxt `shouldBe` False
 
       appTxt <- TIO.readFile (root </> "src/PgShop/App.hs")
