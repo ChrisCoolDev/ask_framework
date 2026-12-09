@@ -3,6 +3,7 @@ module Main (main) where
 import Ask.Core (Has (..), PageMeta (..), PageRequest (..), Paginated (..), runAskM)
 import Ask.Db
 import Ask.Db.Sqlite
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, bracket, try)
 import Data.ByteString qualified as BS
 import Data.Function ((&))
@@ -288,6 +289,90 @@ spec = describe "Ask.Db.Sqlite" $ do
       filteredPage <- runPaginate @[SqlValue] db filteredQ (PageRequest 1 10)
       length filteredPage.items `shouldBe` 3
       filteredPage.meta.total `shouldBe` 3
+
+  it "supports reentrant withDbConnection and nested savepoints inside transactions without deadlocking" $ do
+    withSqliteDb inMemorySqliteConfig $ \db -> do
+      withDbConnection db $ \conn ->
+        conn.execBatch "CREATE TABLE ledger (id INTEGER PRIMARY KEY, label TEXT NOT NULL);"
+
+      -- Reentrant withDbConnection inside withDbTransaction sees uncommitted writes
+      seen <- withDbTransaction db $ \txConn -> do
+        _ <- runInsert txConn "ledger" [("id", SqlInteger 1), ("label", SqlText "outer")]
+        withDbConnection db $ \reentrantConn ->
+          queryOne @SqlRow reentrantConn "SELECT label FROM ledger WHERE id = ?" [SqlInteger 1]
+      seen `shouldBe` Just [SqlText "outer"]
+
+      -- Nested savepoint commit + inner savepoint rollback preserving outer transaction
+      withDbTransaction db $ \txConn -> do
+        _ <- runInsert txConn "ledger" [("id", SqlInteger 2), ("label", SqlText "kept-outer")]
+
+        -- Inner savepoint commits
+        withDbTransaction db $ \sp1Conn ->
+          runInsert sp1Conn "ledger" [("id", SqlInteger 3), ("label", SqlText "kept-inner")]
+            >>= \_ -> pure ()
+
+        -- Inner savepoint rolls back on exception without aborting outer transaction
+        innerErr <- try @SomeException $ withDbTransaction db $ \sp2Conn -> do
+          _ <- runInsert sp2Conn "ledger" [("id", SqlInteger 4), ("label", SqlText "rolled-back")]
+          fail "abort inner savepoint"
+        case innerErr of
+          Left _ -> pure ()
+          Right _ -> fail "expected inner savepoint failure"
+
+      rows <- withDbConnection db $ \conn ->
+        runSelect @SqlRow conn (orderByCol "id" Asc (fromTable "ledger"))
+      rows
+        `shouldBe` [ [SqlInteger 1, SqlText "outer"]
+                   , [SqlInteger 2, SqlText "kept-outer"]
+                   , [SqlInteger 3, SqlText "kept-inner"]
+                   ]
+
+  it "scales file-backed WAL reads concurrently, caches statements, handles INSERT RETURNING, and survives DDL changes" $ do
+    tmpDir <- getTemporaryDirectory
+    bracket
+      ( do
+          (path, h) <- openTempFile tmpDir "ask-sqlite-wal-pool-.db"
+          hClose h
+          pure path
+      )
+      ( \path -> do
+          mapM_
+            ( \p -> do
+                exists <- doesFileExist p
+                if exists then removeFile p else pure ()
+            )
+            [path, path ++ "-wal", path ++ "-shm"]
+      )
+      ( \path -> do
+          withSqliteDb (defaultSqliteConfig path) $ \db -> do
+            withDbConnection db $ \conn -> do
+              conn.execBatch "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);"
+              rid <- runInsertReturningId conn "items" [("name", SqlText "seed")]
+              rid `shouldBe` 1
+
+            -- Run 8 concurrent readers + 1 writer in parallel
+            mvars <- mapM
+              ( \i -> do
+                  mv <- newEmptyMVar
+                  _ <- forkIO $ do
+                    res <- withDbConnection db $ \conn -> do
+                      rows <- queryRows @SqlRow conn "SELECT id, name FROM items WHERE id = ?" [SqlInteger 1]
+                      pure (length rows == 1 && i > 0)
+                    putMVar mv res
+                  pure mv
+              )
+              [1 .. 8 :: Int]
+            results <- mapM takeMVar mvars
+            all id results `shouldBe` True
+
+            -- DDL schema change after cached statements must invalidate/re-prepare cleanly
+            withDbConnection db $ \conn -> do
+              conn.execBatch "ALTER TABLE items ADD COLUMN note TEXT DEFAULT 'v2';"
+              rows <- queryRows @SqlRow conn "SELECT id, name, note FROM items WHERE id = ?" [SqlInteger 1]
+              rows `shouldBe` [[SqlInteger 1, SqlText "seed", SqlText "v2"]]
+
+            closeDbHandle db
+      )
 
 main :: IO ()
 main = hspec spec

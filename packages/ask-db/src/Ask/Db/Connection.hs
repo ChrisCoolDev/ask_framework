@@ -1,6 +1,11 @@
 module Ask.Db.Connection
   ( DbConnection (..)
   , DbHandle (..)
+  , TxRegistry
+  , newTxRegistry
+  , lookupActiveTx
+  , withActiveTx
+  , withNestedSavepoint
   , withDbConnection
   , withDbTransaction
   , closeDbHandle
@@ -16,9 +21,14 @@ module Ask.Db.Connection
 
 import Ask.Core (AskM, Has, inject, liftIO)
 import Ask.Db.Types (DbError (..), FromSqlRow (..), SqlDialect, SqlRow, SqlValue)
-import Control.Exception (throwIO)
+import Control.Concurrent (ThreadId, myThreadId)
+import Control.Exception (SomeException, bracket_, mask, onException, throwIO, try)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
+import Data.Text qualified as T
 
 -- | Active database connection passed to queries and repositories.
 data DbConnection = DbConnection
@@ -35,6 +45,57 @@ data DbHandle = DbHandle
   , withTransaction :: forall a. (DbConnection -> IO a) -> IO a
   , closeDb :: IO ()
   }
+
+-- | Per-thread registry of active transactions for reentrant connections and nested savepoints.
+newtype TxRegistry = TxRegistry (IORef (Map ThreadId (DbConnection, Int)))
+
+-- | Create an empty 'TxRegistry'.
+newTxRegistry :: IO TxRegistry
+newTxRegistry = TxRegistry <$> newIORef Map.empty
+
+-- | Look up the active transaction connection and nesting depth on the current thread.
+lookupActiveTx :: TxRegistry -> IO (Maybe (DbConnection, Int))
+lookupActiveTx (TxRegistry ref) = do
+  m <- readIORef ref
+  if Map.null m
+    then pure Nothing
+    else do
+      tid <- myThreadId
+      pure (Map.lookup tid m)
+
+-- | Register a top-level transaction connection for the given thread during @action@.
+withActiveTx :: TxRegistry -> ThreadId -> DbConnection -> IO a -> IO a
+withActiveTx (TxRegistry ref) tid txConn =
+  bracket_
+    (atomicModifyIORef' ref (\m -> (Map.insert tid (txConn, 1) m, ())))
+    (atomicModifyIORef' ref (\m -> (Map.delete tid m, ())))
+
+-- | Run a nested transaction using SQL @SAVEPOINT@ if the current thread already has
+-- an active transaction in 'TxRegistry'; returns 'Nothing' when no transaction is active.
+withNestedSavepoint :: TxRegistry -> (DbConnection -> IO a) -> IO (Maybe a)
+withNestedSavepoint reg@(TxRegistry ref) action = do
+  mActive <- lookupActiveTx reg
+  case mActive of
+    Nothing -> pure Nothing
+    Just (txConn, depth) -> do
+      tid <- myThreadId
+      let spName = "ask_sp_" <> T.pack (show depth)
+          spSql = "SAVEPOINT " <> spName <> ";"
+          relSql = "RELEASE SAVEPOINT " <> spName <> ";"
+          rbSql = "ROLLBACK TO SAVEPOINT " <> spName <> "; " <> relSql
+      res <- mask $ \restore -> do
+        txConn.execBatch spSql
+        r <-
+          bracket_
+            (atomicModifyIORef' ref (\m -> (Map.insert tid (txConn, depth + 1) m, ())))
+            (atomicModifyIORef' ref (\m -> (Map.insert tid (txConn, depth) m, ())))
+            ( restore (action txConn) `onException` do
+                _ <- try @SomeException (txConn.execBatch rbSql)
+                pure ()
+            )
+        txConn.execBatch relSql
+        pure r
+      pure (Just res)
 
 -- | Borrow a 'DbConnection' from a 'DbHandle'.
 withDbConnection :: DbHandle -> (DbConnection -> IO a) -> IO a
