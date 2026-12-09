@@ -13,8 +13,17 @@ module Ask.Db.Postgres
   ) where
 
 import Ask.Core (Config, getIntOr, getTextOr)
-import Ask.Db.Connection (DbConnection (..), DbHandle (..), closeDbHandle)
+import Ask.Db.Connection
+  ( DbConnection (..)
+  , DbHandle (..)
+  , closeDbHandle
+  , lookupActiveTx
+  , newTxRegistry
+  , withActiveTx
+  , withNestedSavepoint
+  )
 import Ask.Db.Types (DbError (..), SqlDialect (..), SqlRow, SqlValue (..))
+import Control.Concurrent (myThreadId)
 import Control.Exception (SomeException, bracket, mask, onException, throwIO, try)
 import Data.Bits (shiftL, (.|.))
 import Data.ByteString qualified as BS
@@ -284,31 +293,41 @@ openPostgresDb cfg = do
           (max 1 cfg.poolMaxConnections)
       )
   closedRef <- newIORef False
+  txReg <- newTxRegistry
   pure
     DbHandle
       { dialect = PostgresDialect
-      , withConnection = \action ->
-          withPooledConn closedRef pool (\conn -> action (mkConn conn))
+      , withConnection = \action -> do
+          mActive <- lookupActiveTx txReg
+          case mActive of
+            Just (txConn, _) -> action txConn
+            Nothing -> withPooledConn closedRef pool (\conn -> action (mkConn conn))
       , withTransaction = \action -> do
-          isClosed <- readIORef closedRef
-          if isClosed
-            then throwIO (DbQueryError "PostgreSQL database handle is closed")
-            else mask $ \restore -> do
-              (conn, localPool) <- Pool.takeResource pool
-              let abortAndRelease = do
-                    rbRes <- try @SomeException (execSimple conn "ROLLBACK;")
-                    st <- try @SomeException (PQ.status conn)
-                    case (rbRes, st) of
-                      (Right (), Right PQ.ConnectionOk) -> Pool.putResource localPool conn
-                      _ -> Pool.destroyResource pool localPool conn
-              execSimple conn "BEGIN;" `onException` Pool.destroyResource pool localPool conn
-              res <- restore (action (mkConn conn)) `onException` abortAndRelease
-              execSimple conn "COMMIT;" `onException` abortAndRelease
-              stAfter <- PQ.status conn
-              if stAfter == PQ.ConnectionOk
-                then Pool.putResource localPool conn
-                else Pool.destroyResource pool localPool conn
-              pure res
+          mNested <- withNestedSavepoint txReg action
+          case mNested of
+            Just res -> pure res
+            Nothing -> do
+              isClosed <- readIORef closedRef
+              if isClosed
+                then throwIO (DbQueryError "PostgreSQL database handle is closed")
+                else mask $ \restore -> do
+                  (conn, localPool) <- Pool.takeResource pool
+                  let abortAndRelease = do
+                        rbRes <- try @SomeException (execSimple conn "ROLLBACK;")
+                        st <- try @SomeException (PQ.status conn)
+                        case (rbRes, st) of
+                          (Right (), Right PQ.ConnectionOk) -> Pool.putResource localPool conn
+                          _ -> Pool.destroyResource pool localPool conn
+                  execSimple conn "BEGIN;" `onException` Pool.destroyResource pool localPool conn
+                  tid <- myThreadId
+                  let txConn = mkConn conn
+                  res <- restore (withActiveTx txReg tid txConn (action txConn)) `onException` abortAndRelease
+                  execSimple conn "COMMIT;" `onException` abortAndRelease
+                  stAfter <- PQ.status conn
+                  if stAfter == PQ.ConnectionOk
+                    then Pool.putResource localPool conn
+                    else Pool.destroyResource pool localPool conn
+                  pure res
       , closeDb = do
           shouldDestroy <- atomicModifyIORef' closedRef $ \alreadyClosed ->
             if alreadyClosed
