@@ -6,8 +6,10 @@ import Ask.Db.Postgres
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (try)
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BS8
 import Data.Function ((&))
 import Data.Int (Int64)
+import Data.Scientific (Scientific)
 import Data.Text qualified as T
 import Database.PostgreSQL.LibPQ qualified as PQ
 import System.Environment (lookupEnv)
@@ -43,6 +45,7 @@ spec = describe "Ask.Db.Postgres" $ do
     encodePgParam SqlNull `shouldBe` Nothing
     encodePgParam (SqlInteger 42) `shouldBe` Just (PQ.Oid 0, "42", PQ.Text)
     encodePgParam (SqlDouble 3.25) `shouldBe` Just (PQ.Oid 0, "3.25", PQ.Text)
+    encodePgParam (SqlNumeric (read "12345.6789" :: Scientific)) `shouldBe` Just (PQ.Oid 1700, "12345.6789", PQ.Text)
     encodePgParam (SqlText "hello") `shouldBe` Just (PQ.Oid 0, "hello", PQ.Text)
     encodePgParam (SqlBool True) `shouldBe` Just (PQ.Oid 0, "t", PQ.Text)
     encodePgParam (SqlBool False) `shouldBe` Just (PQ.Oid 0, "f", PQ.Text)
@@ -56,12 +59,17 @@ spec = describe "Ask.Db.Postgres" $ do
     decodePgField (PQ.Oid 23) (Just "42") `shouldBe` SqlInteger 42
     decodePgField (PQ.Oid 20) (Just "9000000000") `shouldBe` SqlInteger 9000000000
     decodePgField (PQ.Oid 701) (Just "2.5") `shouldBe` SqlDouble 2.5
-    decodePgField (PQ.Oid 1700) (Just "19.99") `shouldBe` SqlDouble 19.99
+    decodePgField (PQ.Oid 1700) (Just "19.99") `shouldBe` SqlNumeric (read "19.99" :: Scientific)
+    decodePgField (PQ.Oid 1700) (Just "12345678901234567890.0000000001")
+      `shouldBe` SqlNumeric (read "12345678901234567890.0000000001" :: Scientific)
     decodePgField (PQ.Oid 17) (Just "\\xdeadbeef") `shouldBe` SqlBlob "\xde\xad\xbe\xef"
     decodePgField (PQ.Oid 25) (Just "Ask") `shouldBe` SqlText "Ask"
 
     decodePgBytea "\\x0001ff" `shouldBe` BS.pack [0, 1, 255]
     decodePgBytea "plain" `shouldBe` "plain"
+    let bigHex = "\\x" <> BS8.replicate (256 * 1024 * 2) 'a'
+    BS.length (decodePgBytea bigHex) `shouldBe` (256 * 1024)
+    decodePgBytea bigHex `shouldBe` BS.replicate (256 * 1024) 0xaa
 
     parseAffectedRows Nothing `shouldBe` 0
     parseAffectedRows (Just "") `shouldBe` 0

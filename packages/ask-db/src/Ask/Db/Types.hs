@@ -12,8 +12,10 @@ module Ask.Db.Types
 import Control.Exception (Exception)
 import Data.ByteString qualified as BS
 import Data.Int (Int64)
+import Data.Scientific (Scientific, fromFloatDigits, toRealFloat)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Text.Read (readMaybe)
 
 -- | Target SQL dialect for placeholder and query rendering.
 data SqlDialect
@@ -26,6 +28,7 @@ data SqlValue
   = SqlNull
   | SqlInteger !Int64
   | SqlDouble !Double
+  | SqlNumeric !Scientific
   | SqlText !Text
   | SqlBlob !BS.ByteString
   | SqlBool !Bool
@@ -58,6 +61,9 @@ instance ToSqlValue Int64 where
 
 instance ToSqlValue Double where
   toSqlValue = SqlDouble
+
+instance ToSqlValue Scientific where
+  toSqlValue = SqlNumeric
 
 instance ToSqlValue Text where
   toSqlValue = SqlText
@@ -94,8 +100,19 @@ instance FromSqlValue Int64 where
 instance FromSqlValue Double where
   fromSqlValue v = case v of
     SqlDouble d -> Right d
+    SqlNumeric s -> Right (toRealFloat s)
     SqlInteger n -> Right (fromIntegral n)
     other -> Left ("expected SqlDouble for Double, got: " <> T.pack (show other))
+
+instance FromSqlValue Scientific where
+  fromSqlValue v = case v of
+    SqlNumeric s -> Right s
+    SqlInteger n -> Right (fromIntegral n)
+    SqlDouble d -> Right (fromFloatDigits d)
+    SqlText t -> case readMaybe (T.unpack (T.strip t)) of
+      Just s -> Right s
+      Nothing -> Left ("expected valid numeric text for Scientific, got: " <> t)
+    other -> Left ("expected SqlNumeric for Scientific, got: " <> T.pack (show other))
 
 instance FromSqlValue Text where
   fromSqlValue v = case v of

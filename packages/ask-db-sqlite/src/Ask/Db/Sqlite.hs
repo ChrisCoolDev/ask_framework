@@ -23,6 +23,7 @@ import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (SomeException, bracket, catch, displayException, onException, throwIO, try)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Int (Int64)
+import Data.Scientific (FPFormat (Fixed), formatScientific)
 import Data.Text qualified as T
 import Database.SQLite3 qualified as SQL3
 
@@ -68,6 +69,7 @@ toSqliteParam val = case val of
   SqlNull -> SQL3.SQLNull
   SqlInteger n -> SQL3.SQLInteger n
   SqlDouble d -> SQL3.SQLFloat d
+  SqlNumeric s -> SQL3.SQLText (T.pack (formatScientific Fixed Nothing s))
   SqlText t -> SQL3.SQLText t
   SqlBlob bs -> SQL3.SQLBlob bs
   SqlBool b -> SQL3.SQLInteger (if b then 1 else 0)

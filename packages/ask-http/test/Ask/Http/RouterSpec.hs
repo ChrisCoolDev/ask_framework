@@ -3,7 +3,7 @@ module Ask.Http.RouterSpec (spec) where
 import Ask.Core (runAskM)
 import Ask.Http.Middleware (Middleware)
 import Ask.Http.Request (HttpMethod (..), Request (..), emptyRequest, routeParam, splitPathSegments)
-import Ask.Http.Response (Response (..), text, withHeader)
+import Ask.Http.Response (Response (..), emptyResponse, text, withHeader)
 import Ask.Http.Router
 import Data.ByteString.Lazy qualified as BSL
 import Data.Map.Strict qualified as Map
@@ -129,4 +129,42 @@ spec = describe "Ask.Http.Router" $ do
                  , RouteInfo PUT "/books/:id"
                  , RouteInfo PATCH "/books/:id"
                  , RouteInfo DELETE "/books/:id"
+                 ]
+
+  it "preserves distinct param names at shared depth and supports HEAD fallback/explicit head_" $ do
+    let router = buildRouter $ do
+          get "/users/:userId/posts" $ \req -> do
+            uid <- maybe (pure "missing") pure (routeParam "userId" req)
+            res <- text 200 ("posts:" <> uid)
+            pure (withHeader "X-Handler" "posts" res)
+          get "/users/:id/profile" $ \req -> do
+            pid <- maybe (pure "missing") pure (routeParam "id" req)
+            text 200 ("profile:" <> pid)
+          head_ "/ping" (\_ -> pure (withHeader "X-Ping" "1" (emptyResponse 200)))
+
+    rPosts <- runMatched router GET "/users/42/posts"
+    fmap (\(p, b, _) -> (p, b)) rPosts `shouldBe` Right (Map.fromList [("userId", "42")], "posts:42")
+
+    rProfile <- runMatched router GET "/users/99/profile"
+    fmap (\(p, b, _) -> (p, b)) rProfile `shouldBe` Right (Map.fromList [("id", "99")], "profile:99")
+
+    rHeadFallback <- runMatched router HEAD "/users/42/posts"
+    case rHeadFallback of
+      Right (p, b, res) -> do
+        p `shouldBe` Map.fromList [("userId", "42")]
+        b `shouldBe` ""
+        lookup "X-Handler" res.headers `shouldBe` Just "posts"
+      Left err -> fail ("expected HEAD fallback to match GET route, got: " <> err)
+
+    rExplicitHead <- runMatched router HEAD "/ping"
+    case rExplicitHead of
+      Right (_, b, res) -> do
+        b `shouldBe` ""
+        lookup "X-Ping" res.headers `shouldBe` Just "1"
+      Left err -> fail ("expected explicit head_ route to match, got: " <> err)
+
+    listRoutes router
+      `shouldBe` [ RouteInfo GET "/users/:id/profile"
+                 , RouteInfo GET "/users/:userId/posts"
+                 , RouteInfo HEAD "/ping"
                  ]

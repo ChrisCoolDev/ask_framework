@@ -10,10 +10,10 @@ import Ask.Core
   , liftIO
   , mkMemoryLogger
   )
-import Ask.Http.Middleware (bearerAuthMiddleware, corsMiddleware, defaultCorsConfig, requestLoggerMiddleware)
+import Ask.Http.Middleware (bearerAuthMiddleware, corsMiddleware, defaultCorsConfig, defaultMiddlewares, requestLoggerMiddleware)
 import Ask.Http.Request (jsonBody, requireAttribute, requireParam, streamBodyWithLimit, validatedJsonBody)
 import Ask.Validation (Validation, ValidationErrors, email, field, minLength, minValue, notBlank)
-import Ask.Http.Response (created, fileResponse, ok, sse, stream)
+import Ask.Http.Response (created, fileResponse, jsonResponse, ok, sse, stream)
 import Ask.Http.Router (Router, buildRouter, get, group, post, useMiddleware)
 import Ask.Http.Server (ServerConfig (..), defaultServerConfig, toWaiApplicationWith)
 import Control.Exception (bracket)
@@ -331,3 +331,40 @@ spec = describe "Ask.Http.Server (WAI integration)" $ do
             )
             fileApp
       )
+
+  it "applies custom ExceptionHandler on 404/500 and keeps CORS headers on 500 with defaultMiddlewares" $ do
+    (env, countLogs) <- makeEnv
+    let customCfg =
+          defaultServerConfig
+            { exceptionHandler = Just (\_ -> jsonResponse 418 (object ["problem" .= ("custom-teapot" :: Text)]))
+            }
+        appCustom = toWaiApplicationWith customCfg env defaultMiddlewares testRouter
+        appDefault500 = toWaiApplicationWith (defaultServerConfig {debugMode = False}) env defaultMiddlewares testRouter
+
+    runSession
+      ( do
+          let req404 = (setPath defaultRequest "/api/v1/todos/999") {Wai.requestHeaders = [("Origin", "http://localhost:5173")]}
+          res404 <- srequest (SRequest req404 "")
+          liftIO $ HT.statusCode (simpleStatus res404) `shouldBe` 418
+          liftIO $ lookup "Access-Control-Allow-Origin" (simpleHeaders res404) `shouldBe` Just "*"
+          liftIO $ decode @Value (simpleBody res404) `shouldBe` Just (object ["problem" .= ("custom-teapot" :: Text)])
+
+          let reqBoom = (setPath defaultRequest "/api/v1/boom") {Wai.requestHeaders = [("Origin", "http://localhost:5173")]}
+          res500 <- srequest (SRequest reqBoom "")
+          liftIO $ HT.statusCode (simpleStatus res500) `shouldBe` 418
+          liftIO $ lookup "Access-Control-Allow-Origin" (simpleHeaders res500) `shouldBe` Just "*"
+      )
+      appCustom
+
+    -- Verify 500 with defaultExceptionHandler also gets CORS headers
+    runSession
+      ( do
+          let reqBoom = (setPath defaultRequest "/api/v1/boom") {Wai.requestHeaders = [("Origin", "http://localhost:5173")]}
+          res500 <- srequest (SRequest reqBoom "")
+          liftIO $ HT.statusCode (simpleStatus res500) `shouldBe` 500
+          liftIO $ lookup "Access-Control-Allow-Origin" (simpleHeaders res500) `shouldBe` Just "*"
+      )
+      appDefault500
+
+    logged <- countLogs
+    logged `shouldBe` 3

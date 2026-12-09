@@ -25,6 +25,7 @@ import Data.Int (Int64)
 import Data.Maybe (fromMaybe)
 import Data.Pool (Pool)
 import Data.Pool qualified as Pool
+import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -88,37 +89,40 @@ encodePgParam val = case val of
   SqlNull -> Nothing
   SqlInteger n -> Just (PQ.Oid 0, BS8.pack (show n), PQ.Text)
   SqlDouble d -> Just (PQ.Oid 0, BS8.pack (show d), PQ.Text)
+  SqlNumeric s -> Just (PQ.Oid 1700, BS8.pack (formatScientific Fixed Nothing s), PQ.Text)
   SqlText t -> Just (PQ.Oid 0, TE.encodeUtf8 t, PQ.Text)
   SqlBool b -> Just (PQ.Oid 0, if b then "t" else "f", PQ.Text)
   SqlBlob bs -> Just (PQ.Oid 17, bs, PQ.Binary)
 
--- | Decode PostgreSQL hex-encoded @bytea@ values (@\\x...@) into raw bytes.
+-- | Decode PostgreSQL hex-encoded @bytea@ values (@\\x...@) into raw bytes in O(n) time and O(1) stack.
 decodePgBytea :: BS.ByteString -> BS.ByteString
 decodePgBytea raw = case BS.stripPrefix "\\x" raw of
   Nothing -> raw
-  Just hexBytes -> case parseHexPairs hexBytes of
-    Just decoded -> BS.pack decoded
-    Nothing -> raw
+  Just hexBytes ->
+    let len = BS.length hexBytes
+     in if odd len || not (BS.all isHexByte hexBytes)
+          then raw
+          else fst (BS.unfoldrN (len `div` 2) (stepHex hexBytes len) 0)
   where
-    parseHexPairs :: BS.ByteString -> Maybe [Word8]
-    parseHexPairs bs
-      | BS.null bs = Just []
-      | otherwise = case BS.uncons bs of
-          Just (hi, rest1) -> case BS.uncons rest1 of
-            Just (lo, rest2) -> do
-              hiNib <- hexNibble hi
-              loNib <- hexNibble lo
-              tailBytes <- parseHexPairs rest2
-              pure (((hiNib `shiftL` 4) .|. loNib) : tailBytes)
-            Nothing -> Nothing
-          Nothing -> Just []
+    isHexByte :: Word8 -> Bool
+    isHexByte w =
+      (w >= 48 && w <= 57)
+        || (w >= 65 && w <= 70)
+        || (w >= 97 && w <= 102)
 
-    hexNibble :: Word8 -> Maybe Word8
-    hexNibble w
-      | w >= 48 && w <= 57 = Just (w - 48)
-      | w >= 65 && w <= 70 = Just (w - 55)
-      | w >= 97 && w <= 102 = Just (w - 87)
-      | otherwise = Nothing
+    hexNibbleUnsafe :: Word8 -> Word8
+    hexNibbleUnsafe w
+      | w >= 48 && w <= 57 = w - 48
+      | w >= 65 && w <= 70 = w - 55
+      | otherwise = w - 87
+
+    stepHex :: BS.ByteString -> Int -> Int -> Maybe (Word8, Int)
+    stepHex bs len idx
+      | idx + 1 >= len = Nothing
+      | otherwise =
+          let hi = hexNibbleUnsafe (BS.index bs idx)
+              lo = hexNibbleUnsafe (BS.index bs (idx + 1))
+           in Just ((hi `shiftL` 4) .|. lo, idx + 2)
 
 -- | Decode a PostgreSQL text-format result field into 'SqlValue' using its column OID.
 decodePgField :: PQ.Oid -> Maybe BS.ByteString -> SqlValue
@@ -137,7 +141,7 @@ decodePgField (PQ.Oid oid) (Just bs) = case oid of
   23 -> parseIntOrText bs
   700 -> parseDoubleOrText bs
   701 -> parseDoubleOrText bs
-  1700 -> parseDoubleOrText bs
+  1700 -> parseNumericOrText bs
   17 -> SqlBlob (decodePgBytea bs)
   _ -> SqlText (TE.decodeUtf8Lenient bs)
   where
@@ -151,6 +155,10 @@ decodePgField (PQ.Oid oid) (Just bs) = case oid of
 
     parseDoubleOrText raw = case readMaybe @Double (BS8.unpack raw) of
       Just d -> SqlDouble d
+      Nothing -> SqlText (TE.decodeUtf8Lenient raw)
+
+    parseNumericOrText raw = case readMaybe @Scientific (BS8.unpack raw) of
+      Just s -> SqlNumeric s
       Nothing -> SqlText (TE.decodeUtf8Lenient raw)
 
 -- | Parse affected row count from @PQ.cmdTuples@.

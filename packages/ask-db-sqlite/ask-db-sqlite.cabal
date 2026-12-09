@@ -45,6 +45,7 @@ library
     , base           >=4.18    && <5
     , bytestring     >=0.11    && <0.13
     , direct-sqlite  >=2.3.26  && <2.4
+    , scientific     >=0.3.7   && <0.4
     , text           >=2.0     && <2.2
 
 test-suite ask-db-sqlite-test
