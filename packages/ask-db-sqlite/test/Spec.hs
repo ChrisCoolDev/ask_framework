@@ -119,7 +119,7 @@ spec = describe "Ask.Db.Sqlite" $ do
             , ("payload", SqlBlob "123")
             ]
             ["id", "title"]
-        retRows `shouldBe` [[SqlInteger 3, SqlText "Multi Return"]]
+        retRows `shouldBe` [sqlRow [SqlInteger 3, SqlText "Multi Return"]]
 
         -- Clean up extra rows so the remaining CRUD assertions stay identical
         _ <- runDelete conn "todos" [CondGt "id" (SqlInteger 1)]
@@ -178,7 +178,7 @@ spec = describe "Ask.Db.Sqlite" $ do
 
       rows <- withDbConnection db $ \conn ->
         runSelect @SqlRow conn (orderByCol "id" Asc (fromTable "counters"))
-      rows `shouldBe` [[SqlInteger 1, SqlInteger 10]]
+      rows `shouldBe` [sqlRow [SqlInteger 1, SqlInteger 10]]
 
   it "runs ordered idempotent migrations, enforces foreign keys, and rolls back" $ do
     withSqliteDb inMemorySqliteConfig $ \db -> do
@@ -220,12 +220,12 @@ spec = describe "Ask.Db.Sqlite" $ do
         _ <- inTransaction $ \conn ->
           runInsert conn "users" [("name", SqlText "Bob")]
         dbQueryOne @SqlRow "SELECT id, name FROM users WHERE name = ?" [SqlText "Bob"]
-      row `shouldBe` Just [SqlInteger 2, SqlText "Bob"]
+      row `shouldBe` Just (sqlRow [SqlInteger 2, SqlText "Bob"])
 
       allUsers <- runAskM env $ dbQuery @SqlRow "SELECT id, name FROM users ORDER BY id ASC" []
       allUsers
-        `shouldBe` [ [SqlInteger 1, SqlText "Alice"]
-                   , [SqlInteger 2, SqlText "Bob"]
+        `shouldBe` [ sqlRow [SqlInteger 1, SqlText "Alice"]
+                   , sqlRow [SqlInteger 2, SqlText "Bob"]
                    ]
 
   it "opens file-backed SQLite database with WAL mode and cleans up cleanly" $ do
@@ -248,7 +248,7 @@ spec = describe "Ask.Db.Sqlite" $ do
           withSqliteDb (defaultSqliteConfig path) $ \db -> do
             mode <- withDbConnection db $ \conn ->
               queryOne @SqlRow conn "PRAGMA journal_mode;" []
-            mode `shouldBe` Just [SqlText "wal"]
+            mode `shouldBe` Just (sqlRow [SqlText "wal"])
       )
 
   it "counts and paginates SQLite queries across pages and filters" $ do
@@ -300,7 +300,7 @@ spec = describe "Ask.Db.Sqlite" $ do
         _ <- runInsert txConn "ledger" [("id", SqlInteger 1), ("label", SqlText "outer")]
         withDbConnection db $ \reentrantConn ->
           queryOne @SqlRow reentrantConn "SELECT label FROM ledger WHERE id = ?" [SqlInteger 1]
-      seen `shouldBe` Just [SqlText "outer"]
+      seen `shouldBe` Just (sqlRow [SqlText "outer"])
 
       -- Nested savepoint commit + inner savepoint rollback preserving outer transaction
       withDbTransaction db $ \txConn -> do
@@ -322,9 +322,9 @@ spec = describe "Ask.Db.Sqlite" $ do
       rows <- withDbConnection db $ \conn ->
         runSelect @SqlRow conn (orderByCol "id" Asc (fromTable "ledger"))
       rows
-        `shouldBe` [ [SqlInteger 1, SqlText "outer"]
-                   , [SqlInteger 2, SqlText "kept-outer"]
-                   , [SqlInteger 3, SqlText "kept-inner"]
+        `shouldBe` [ sqlRow [SqlInteger 1, SqlText "outer"]
+                   , sqlRow [SqlInteger 2, SqlText "kept-outer"]
+                   , sqlRow [SqlInteger 3, SqlText "kept-inner"]
                    ]
 
   it "scales file-backed WAL reads concurrently, caches statements, handles INSERT RETURNING, and survives DDL changes" $ do
@@ -369,7 +369,7 @@ spec = describe "Ask.Db.Sqlite" $ do
             withDbConnection db $ \conn -> do
               conn.execBatch "ALTER TABLE items ADD COLUMN note TEXT DEFAULT 'v2';"
               rows <- queryRows @SqlRow conn "SELECT id, name, note FROM items WHERE id = ?" [SqlInteger 1]
-              rows `shouldBe` [[SqlInteger 1, SqlText "seed", SqlText "v2"]]
+              rows `shouldBe` [sqlRow [SqlInteger 1, SqlText "seed", SqlText "v2"]]
 
             closeDbHandle db
       )

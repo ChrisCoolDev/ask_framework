@@ -26,6 +26,8 @@ import Ask.Db.Types (DbError (..), SqlDialect (..), SqlRow, SqlValue (..), col)
 import Control.Concurrent (myThreadId)
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (SomeException, bracket, catch, displayException, finally, onException, throwIO, try)
+import Data.Aeson qualified as Aeson
+import Data.ByteString.Lazy qualified as BSL
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
@@ -34,6 +36,10 @@ import Data.Pool qualified as Pool
 import Data.Scientific (FPFormat (Fixed), formatScientific)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Time (defaultTimeLocale, formatTime)
+import Data.UUID.Types qualified as UUID
+import Data.Vector qualified as V
 import Database.SQLite3 qualified as SQL3
 
 sqliteDriverName :: String
@@ -89,6 +95,9 @@ toSqliteParam val = case val of
   SqlText t -> SQL3.SQLText t
   SqlBlob bs -> SQL3.SQLBlob bs
   SqlBool b -> SQL3.SQLInteger (if b then 1 else 0)
+  SqlTimestamp t -> SQL3.SQLText (T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%QZ" t))
+  SqlUuid u -> SQL3.SQLText (UUID.toText u)
+  SqlJson j -> SQL3.SQLText (TE.decodeUtf8 (BSL.toStrict (Aeson.encode j)))
 
 fromSqliteData :: SQL3.SQLData -> SqlValue
 fromSqliteData dat = case dat of
@@ -165,7 +174,7 @@ collectRows stmt acc = do
     SQL3.Done -> pure (reverse acc)
     SQL3.Row -> do
       cols <- SQL3.columns stmt
-      collectRows stmt (map fromSqliteData cols : acc)
+      collectRows stmt (V.fromList (map fromSqliteData cols) : acc)
 
 mkConn :: SqliteConnState -> DbConnection
 mkConn st =

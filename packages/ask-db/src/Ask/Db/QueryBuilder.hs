@@ -12,6 +12,9 @@ module Ask.Db.QueryBuilder
   , whereLt
   , whereLte
   , whereLike
+  , whereContains
+  , escapeLikePattern
+  , whereIn
   , whereNull
   , whereNotNull
   , orderByCol
@@ -42,6 +45,10 @@ import Control.Exception (throwIO)
 import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Lazy qualified as TL
+import Data.Text.Lazy.Builder (Builder)
+import Data.Text.Lazy.Builder qualified as TB
+import Data.Text.Lazy.Builder.Int (decimal)
 
 -- | Filter condition for SQL @WHERE@ clauses.
 data Condition
@@ -52,6 +59,7 @@ data Condition
   | CondLt !Text !SqlValue
   | CondLte !Text !SqlValue
   | CondLike !Text !Text
+  | CondIn !Text ![SqlValue]
   | CondIsNull !Text
   | CondIsNotNull !Text
   deriving stock (Eq, Show)
@@ -112,6 +120,22 @@ whereLte colName val = whereCond (CondLte colName (toSqlValue val))
 whereLike :: Text -> Text -> SelectQuery -> SelectQuery
 whereLike colName pat = whereCond (CondLike colName pat)
 
+-- | Escape SQL @LIKE@ wildcards (@\\@, @%@ and @_@) for safe substring matching.
+escapeLikePattern :: Text -> Text
+escapeLikePattern =
+  T.replace "_" "\\_"
+    . T.replace "%" "\\%"
+    . T.replace "\\" "\\\\"
+
+-- | Filter rows where @colName@ contains @needle@ (with LIKE wildcards safely escaped).
+whereContains :: Text -> Text -> SelectQuery -> SelectQuery
+whereContains colName needle =
+  whereLike colName ("%" <> escapeLikePattern needle <> "%")
+
+-- | Filter rows where @colName@ matches any value in @vals@ (empty list produces @1 = 0@).
+whereIn :: ToSqlValue a => Text -> [a] -> SelectQuery -> SelectQuery
+whereIn colName vals = whereCond (CondIn colName (map toSqlValue vals))
+
 whereNull :: Text -> SelectQuery -> SelectQuery
 whereNull colName = whereCond (CondIsNull colName)
 
@@ -127,102 +151,124 @@ limitRows n q = q {limitVal = Just n}
 offsetRows :: Int -> SelectQuery -> SelectQuery
 offsetRows n q = q {offsetVal = Just n}
 
+quoteIdentB :: Text -> Builder
+quoteIdentB ident =
+  TB.singleton '"'
+    <> TB.fromText (if T.any (== '"') ident then T.replace "\"" "\"\"" ident else ident)
+    <> TB.singleton '"'
+
 -- | Double-quote a SQL identifier, escaping embedded double quotes.
 quoteIdent :: Text -> Text
-quoteIdent ident = "\"" <> T.replace "\"" "\"\"" ident <> "\""
+quoteIdent = TL.toStrict . TB.toLazyText . quoteIdentB
 
-renderPlaceholder :: SqlDialect -> Int -> Text
-renderPlaceholder dialect idx = case dialect of
-  SqliteDialect -> "?"
-  PostgresDialect -> "$" <> T.pack (show idx)
+renderPlaceholderB :: SqlDialect -> Int -> Builder
+renderPlaceholderB dialect idx = case dialect of
+  SqliteDialect -> TB.singleton '?'
+  PostgresDialect -> TB.singleton '$' <> decimal idx
 
-renderCondition :: SqlDialect -> Int -> Condition -> (Text, [SqlValue], Int)
-renderCondition dialect idx cond = case cond of
-  CondEq c v -> (quoteIdent c <> " = " <> ph, [v], idx + 1)
-  CondNeq c v -> (quoteIdent c <> " != " <> ph, [v], idx + 1)
-  CondGt c v -> (quoteIdent c <> " > " <> ph, [v], idx + 1)
-  CondGte c v -> (quoteIdent c <> " >= " <> ph, [v], idx + 1)
-  CondLt c v -> (quoteIdent c <> " < " <> ph, [v], idx + 1)
-  CondLte c v -> (quoteIdent c <> " <= " <> ph, [v], idx + 1)
-  CondLike c pat -> (quoteIdent c <> " LIKE " <> ph, [toSqlValue pat], idx + 1)
-  CondIsNull c -> (quoteIdent c <> " IS NULL", [], idx)
-  CondIsNotNull c -> (quoteIdent c <> " IS NOT NULL", [], idx)
+intercalateB :: Builder -> [Builder] -> Builder
+intercalateB _ [] = mempty
+intercalateB _ [x] = x
+intercalateB sep (x : xs) = x <> foldMap (sep <>) xs
+
+renderConditionB :: SqlDialect -> Int -> Condition -> (Builder, [SqlValue], Int)
+renderConditionB dialect idx cond = case cond of
+  CondEq c v -> (quoteIdentB c <> " = " <> ph, [v], idx + 1)
+  CondNeq c v -> (quoteIdentB c <> " != " <> ph, [v], idx + 1)
+  CondGt c v -> (quoteIdentB c <> " > " <> ph, [v], idx + 1)
+  CondGte c v -> (quoteIdentB c <> " >= " <> ph, [v], idx + 1)
+  CondLt c v -> (quoteIdentB c <> " < " <> ph, [v], idx + 1)
+  CondLte c v -> (quoteIdentB c <> " <= " <> ph, [v], idx + 1)
+  CondLike c pat -> (quoteIdentB c <> " LIKE " <> ph, [toSqlValue pat], idx + 1)
+  CondIn _ [] -> ("1 = 0", [], idx)
+  CondIn c vs ->
+    let count = length vs
+        phs = intercalateB ", " [renderPlaceholderB dialect i | i <- [idx .. idx + count - 1]]
+     in (quoteIdentB c <> " IN (" <> phs <> ")", vs, idx + count)
+  CondIsNull c -> (quoteIdentB c <> " IS NULL", [], idx)
+  CondIsNotNull c -> (quoteIdentB c <> " IS NOT NULL", [], idx)
   where
-    ph = renderPlaceholder dialect idx
+    ph = renderPlaceholderB dialect idx
 
-renderWhereClause :: SqlDialect -> Int -> [Condition] -> (Text, [SqlValue], Int)
-renderWhereClause _ startIdx [] = ("", [], startIdx)
-renderWhereClause dialect startIdx conds =
+renderWhereClauseB :: SqlDialect -> Int -> [Condition] -> (Builder, [SqlValue], Int)
+renderWhereClauseB _ startIdx [] = (mempty, [], startIdx)
+renderWhereClauseB dialect startIdx conds =
   let go curIdx [] = ([], [], curIdx)
       go curIdx (c : cs) =
-        let (frag, vals, nextIdx) = renderCondition dialect curIdx c
+        let (frag, vals, nextIdx) = renderConditionB dialect curIdx c
             (restFrags, restVals, finalIdx) = go nextIdx cs
-         in (frag : restFrags, vals <> restVals, finalIdx)
-      (frags, params, endIdx) = go startIdx conds
-   in (" WHERE " <> T.intercalate " AND " frags, params, endIdx)
+         in (frag : restFrags, vals : restVals, finalIdx)
+      (frags, paramChunks, endIdx) = go startIdx conds
+   in (" WHERE " <> intercalateB " AND " frags, concat paramChunks, endIdx)
 
 -- | Render a 'SelectQuery' into dialect-specific SQL and bind parameters.
 renderSelect :: SqlDialect -> SelectQuery -> (Text, [SqlValue])
 renderSelect dialect q =
   let colsSql = case q.columns of
         [] -> "*"
-        cs -> T.intercalate ", " (map quoteIdent cs)
-      (whereSql, params, _) = renderWhereClause dialect 1 q.conditions
+        cs -> intercalateB ", " (map quoteIdentB cs)
+      (whereSql, params, _) = renderWhereClauseB dialect 1 q.conditions
       orderSql = case q.orderBy of
-        [] -> ""
+        [] -> mempty
         ords ->
           " ORDER BY "
-            <> T.intercalate
+            <> intercalateB
               ", "
               ( map
                   ( \(c, dir) ->
-                      quoteIdent c <> case dir of Asc -> " ASC"; Desc -> " DESC"
+                      quoteIdentB c <> case dir of Asc -> " ASC"; Desc -> " DESC"
                   )
                   ords
               )
       limitSql = case q.limitVal of
-        Nothing -> ""
-        Just n -> " LIMIT " <> T.pack (show n)
+        Nothing -> mempty
+        Just n -> " LIMIT " <> decimal n
       offsetSql = case q.offsetVal of
-        Nothing -> ""
-        Just n -> " OFFSET " <> T.pack (show n)
+        Nothing -> mempty
+        Just n -> " OFFSET " <> decimal n
       sql =
-        "SELECT "
-          <> colsSql
-          <> " FROM "
-          <> quoteIdent q.table
-          <> whereSql
-          <> orderSql
-          <> limitSql
-          <> offsetSql
+        TL.toStrict . TB.toLazyText $
+          "SELECT "
+            <> colsSql
+            <> " FROM "
+            <> quoteIdentB q.table
+            <> whereSql
+            <> orderSql
+            <> limitSql
+            <> offsetSql
    in (sql, params)
 
 -- | Render a @SELECT COUNT(*)@ query reusing the table and @WHERE@ clauses of a 'SelectQuery'.
 renderCount :: SqlDialect -> SelectQuery -> (Text, [SqlValue])
 renderCount dialect q =
-  let (whereSql, params, _) = renderWhereClause dialect 1 q.conditions
-      sql = "SELECT COUNT(*) FROM " <> quoteIdent q.table <> whereSql
+  let (whereSql, params, _) = renderWhereClauseB dialect 1 q.conditions
+      sql = TL.toStrict (TB.toLazyText ("SELECT COUNT(*) FROM " <> quoteIdentB q.table <> whereSql))
    in (sql, params)
 
--- | Render an @INSERT INTO@ statement into dialect-specific SQL and parameters.
-renderInsert :: SqlDialect -> Text -> [(Text, SqlValue)] -> (Text, [SqlValue])
-renderInsert _ tbl [] = ("INSERT INTO " <> quoteIdent tbl <> " DEFAULT VALUES", [])
-renderInsert dialect tbl colsVals =
-  let colsSql = T.intercalate ", " (map (quoteIdent . fst) colsVals)
+renderInsertB :: SqlDialect -> Text -> [(Text, SqlValue)] -> (Builder, [SqlValue])
+renderInsertB _ tbl [] = ("INSERT INTO " <> quoteIdentB tbl <> " DEFAULT VALUES", [])
+renderInsertB dialect tbl colsVals =
+  let colsSql = intercalateB ", " (map (quoteIdentB . fst) colsVals)
       placeholders =
-        T.intercalate
+        intercalateB
           ", "
-          (zipWith (\idx _ -> renderPlaceholder dialect idx) [1 ..] colsVals)
+          (zipWith (\idx _ -> renderPlaceholderB dialect idx) [1 ..] colsVals)
       params = map snd colsVals
-      sql =
+      sqlB =
         "INSERT INTO "
-          <> quoteIdent tbl
+          <> quoteIdentB tbl
           <> " ("
           <> colsSql
           <> ") VALUES ("
           <> placeholders
           <> ")"
-   in (sql, params)
+   in (sqlB, params)
+
+-- | Render an @INSERT INTO@ statement into dialect-specific SQL and parameters.
+renderInsert :: SqlDialect -> Text -> [(Text, SqlValue)] -> (Text, [SqlValue])
+renderInsert dialect tbl colsVals =
+  let (sqlB, params) = renderInsertB dialect tbl colsVals
+   in (TL.toStrict (TB.toLazyText sqlB), params)
 
 -- | Render an @INSERT INTO ... RETURNING ...@ statement into dialect-specific SQL and parameters.
 renderInsertReturning ::
@@ -232,11 +278,11 @@ renderInsertReturning ::
   [Text] ->
   (Text, [SqlValue])
 renderInsertReturning dialect tbl colsVals returningCols =
-  let (baseSql, params) = renderInsert dialect tbl colsVals
-      retSql = case returningCols of
-        [] -> ""
-        cols -> " RETURNING " <> T.intercalate ", " (map quoteIdent cols)
-   in (baseSql <> retSql, params)
+  let (baseSqlB, params) = renderInsertB dialect tbl colsVals
+      retSqlB = case returningCols of
+        [] -> mempty
+        cols -> " RETURNING " <> intercalateB ", " (map quoteIdentB cols)
+   in (TL.toStrict (TB.toLazyText (baseSqlB <> retSqlB)), params)
 
 -- | Render an @UPDATE@ statement with numbered placeholders spanning @SET@ and @WHERE@.
 renderUpdate ::
@@ -248,23 +294,23 @@ renderUpdate ::
 renderUpdate dialect tbl assignments conds =
   let indexedAssigns = zip [1 ..] assignments
       setSql =
-        T.intercalate
+        intercalateB
           ", "
           ( map
-              (\(idx, (c, _)) -> quoteIdent c <> " = " <> renderPlaceholder dialect idx)
+              (\(idx, (c, _)) -> quoteIdentB c <> " = " <> renderPlaceholderB dialect idx)
               indexedAssigns
           )
       setParams = map snd assignments
       nextIdx = length assignments + 1
-      (whereSql, whereParams, _) = renderWhereClause dialect nextIdx conds
-      sql = "UPDATE " <> quoteIdent tbl <> " SET " <> setSql <> whereSql
+      (whereSql, whereParams, _) = renderWhereClauseB dialect nextIdx conds
+      sql = TL.toStrict (TB.toLazyText ("UPDATE " <> quoteIdentB tbl <> " SET " <> setSql <> whereSql))
    in (sql, setParams <> whereParams)
 
 -- | Render a @DELETE FROM@ statement into dialect-specific SQL and parameters.
 renderDelete :: SqlDialect -> Text -> [Condition] -> (Text, [SqlValue])
 renderDelete dialect tbl conds =
-  let (whereSql, params, _) = renderWhereClause dialect 1 conds
-   in ("DELETE FROM " <> quoteIdent tbl <> whereSql, params)
+  let (whereSql, params, _) = renderWhereClauseB dialect 1 conds
+   in (TL.toStrict (TB.toLazyText ("DELETE FROM " <> quoteIdentB tbl <> whereSql)), params)
 
 -- | Execute a 'SelectQuery' on a 'DbConnection'.
 runSelect :: FromSqlRow a => DbConnection -> SelectQuery -> IO [a]

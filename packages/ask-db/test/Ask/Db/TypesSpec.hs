@@ -1,10 +1,15 @@
 module Ask.Db.TypesSpec (spec) where
 
 import Ask.Db.Types
+import Data.Aeson (Value (..), object, (.=))
 import Data.ByteString qualified as BS
 import Data.Int (Int64)
+import Data.Maybe (fromJust)
 import Data.Scientific (Scientific)
 import Data.Text (Text)
+import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
+import Data.UUID.Types (UUID)
+import Data.UUID.Types qualified as UUID
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 data SampleUser = SampleUser
@@ -42,10 +47,22 @@ spec = describe "Ask.Db.Types" $ do
     fromSqlValue @(Maybe Text) (toSqlValue (Nothing :: Maybe Text)) `shouldBe` Right Nothing
     fromSqlValue @(Maybe Text) (toSqlValue (Just ("hi" :: Text))) `shouldBe` Right (Just "hi")
 
-  it "decodes typed rows via col with bounds checking" $ do
-    let row = [SqlInteger 7, SqlText "Chris", SqlInteger 1]
+    let ts = UTCTime (fromGregorian 2026 12 9) (secondsToDiffTime 4500)
+        uid = fromJust (UUID.fromText "550e8400-e29b-41d4-a716-446655440000")
+        js = object ["role" .= ("admin" :: Text), "level" .= (3 :: Int)]
+    fromSqlValue @UTCTime (toSqlValue ts) `shouldBe` Right ts
+    fromSqlValue @UTCTime (SqlText "2026-12-09T01:15:00Z") `shouldBe` Right ts
+    fromSqlValue @UUID (toSqlValue uid) `shouldBe` Right uid
+    fromSqlValue @UUID (SqlText "550e8400-e29b-41d4-a716-446655440000") `shouldBe` Right uid
+    fromSqlValue @Value (toSqlValue js) `shouldBe` Right js
+    fromSqlValue @Value (SqlText "{\"role\":\"admin\",\"level\":3}") `shouldBe` Right js
+
+  it "decodes typed rows via col with O(1) Vector bounds checking" $ do
+    let row = sqlRow [SqlInteger 7, SqlText "Chris", SqlInteger 1]
     fromSqlRow @SampleUser row
       `shouldBe` Right (SampleUser {id = 7, name = "Chris", active = True})
+    fromSqlRow @[SqlValue] row
+      `shouldBe` Right [SqlInteger 7, SqlText "Chris", SqlInteger 1]
 
     col @Text 5 row
       `shouldBe` Left "column index 5 out of bounds for row of length 3"

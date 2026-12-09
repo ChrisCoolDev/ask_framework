@@ -9,7 +9,7 @@ import Ask.Db.Migration
   , rollbackLastMigration
   , runMigrations
   )
-import Ask.Db.Types (SqlDialect (..), SqlValue (..))
+import Ask.Db.Types (SqlDialect (..), SqlValue (..), sqlRow)
 import Control.Exception (bracket)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
@@ -86,10 +86,10 @@ spec = describe "Ask.Db.Migration" $ do
             , queryRaw = \sql params -> do
                 record ("query:" <> sql) params
                 if "pg_advisory_xact_lock" `T.isInfixOf` sql
-                  then pure [[SqlNull]]
+                  then pure [sqlRow [SqlNull]]
                   else do
                     vers <- readIORef appliedRef
-                    pure (map (\v -> [SqlText v]) vers)
+                    pure (map (\v -> sqlRow [SqlText v]) vers)
             , execRaw = \sql params -> do
                 record ("exec:" <> sql) params
                 case params of

@@ -2,6 +2,7 @@ module Ask.Db.Types
   ( SqlDialect (..)
   , SqlValue (..)
   , SqlRow
+  , sqlRow
   , DbError (..)
   , ToSqlValue (..)
   , FromSqlValue (..)
@@ -10,11 +11,18 @@ module Ask.Db.Types
   ) where
 
 import Control.Exception (Exception)
+import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
 import Data.Int (Int64)
 import Data.Scientific (Scientific, fromFloatDigits, toRealFloat)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
+import Data.UUID.Types (UUID)
+import Data.UUID.Types qualified as UUID
+import Data.Vector (Vector)
+import Data.Vector qualified as V
 import Text.Read (readMaybe)
 
 -- | Target SQL dialect for placeholder and query rendering.
@@ -32,10 +40,17 @@ data SqlValue
   | SqlText !Text
   | SqlBlob !BS.ByteString
   | SqlBool !Bool
+  | SqlTimestamp !UTCTime
+  | SqlUuid !UUID
+  | SqlJson !Aeson.Value
   deriving stock (Eq, Show)
 
--- | A single raw row returned by a database driver.
-type SqlRow = [SqlValue]
+-- | A single raw row returned by a database driver, backed by an O(1)-indexed 'Vector'.
+type SqlRow = Vector SqlValue
+
+-- | Construct a 'SqlRow' from a list of 'SqlValue's.
+sqlRow :: [SqlValue] -> SqlRow
+sqlRow = V.fromList
 
 -- | Exception type thrown by database operations and migrations.
 data DbError
@@ -76,6 +91,15 @@ instance ToSqlValue Bool where
 
 instance ToSqlValue BS.ByteString where
   toSqlValue = SqlBlob
+
+instance ToSqlValue UTCTime where
+  toSqlValue = SqlTimestamp
+
+instance ToSqlValue UUID where
+  toSqlValue = SqlUuid
+
+instance ToSqlValue Aeson.Value where
+  toSqlValue = SqlJson
 
 instance ToSqlValue a => ToSqlValue (Maybe a) where
   toSqlValue = maybe SqlNull toSqlValue
@@ -136,6 +160,48 @@ instance FromSqlValue BS.ByteString where
     SqlBlob bs -> Right bs
     other -> Left ("expected SqlBlob for ByteString, got: " <> T.pack (show other))
 
+parseTimestampText :: Text -> Maybe UTCTime
+parseTimestampText raw =
+  let stripped = T.unpack (T.strip raw)
+      s = case reverse stripped of
+        (d2 : d1 : sign : _)
+          | (sign == '+' || sign == '-')
+              && d1 >= '0' && d1 <= '9'
+              && d2 >= '0' && d2 <= '9' -> stripped ++ "00"
+        _ -> stripped
+      fmts =
+        [ "%Y-%m-%dT%H:%M:%S%QZ"
+        , "%Y-%m-%dT%H:%M:%S%Q%z"
+        , "%Y-%m-%d %H:%M:%S%Q%z"
+        , "%Y-%m-%d %H:%M:%S%Q"
+        , "%Y-%m-%d %H:%M:%S"
+        ]
+   in foldr (\fmt acc -> case acc of Just _ -> acc; Nothing -> parseTimeM True defaultTimeLocale fmt s) Nothing fmts
+
+instance FromSqlValue UTCTime where
+  fromSqlValue v = case v of
+    SqlTimestamp t -> Right t
+    SqlText txt -> case parseTimestampText txt of
+      Just t -> Right t
+      Nothing -> Left ("expected ISO-8601 timestamp for UTCTime, got: " <> txt)
+    other -> Left ("expected SqlTimestamp for UTCTime, got: " <> T.pack (show other))
+
+instance FromSqlValue UUID where
+  fromSqlValue v = case v of
+    SqlUuid u -> Right u
+    SqlText txt -> case UUID.fromText (T.strip txt) of
+      Just u -> Right u
+      Nothing -> Left ("expected valid UUID text, got: " <> txt)
+    other -> Left ("expected SqlUuid for UUID, got: " <> T.pack (show other))
+
+instance FromSqlValue Aeson.Value where
+  fromSqlValue v = case v of
+    SqlJson j -> Right j
+    SqlText txt -> case Aeson.eitherDecodeStrict' (TE.encodeUtf8 txt) of
+      Right j -> Right j
+      Left err -> Left ("expected valid JSON text, got: " <> T.pack err)
+    other -> Left ("expected SqlJson for Aeson.Value, got: " <> T.pack (show other))
+
 instance FromSqlValue a => FromSqlValue (Maybe a) where
   fromSqlValue v = case v of
     SqlNull -> Right Nothing
@@ -148,16 +214,19 @@ class FromSqlRow a where
 instance FromSqlRow SqlRow where
   fromSqlRow = Right
 
--- | Bounds-checked column decoder for implementing 'FromSqlRow'.
+instance FromSqlRow [SqlValue] where
+  fromSqlRow = Right . V.toList
+
+-- | O(1) bounds-checked column decoder for implementing 'FromSqlRow'.
 col :: FromSqlValue a => Int -> SqlRow -> Either Text a
 col idx row
   | idx < 0 = Left ("negative column index: " <> T.pack (show idx))
-  | otherwise = case drop idx row of
-      (val : _) -> fromSqlValue val
-      [] ->
+  | otherwise = case row V.!? idx of
+      Just val -> fromSqlValue val
+      Nothing ->
         Left
           ( "column index "
               <> T.pack (show idx)
               <> " out of bounds for row of length "
-              <> T.pack (show (length row))
+              <> T.pack (show (V.length row))
           )

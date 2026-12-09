@@ -40,6 +40,7 @@ library
   hs-source-dirs:  src
   exposed-modules: Ask.Db.Sqlite
   build-depends:
+    , aeson          >=2.1     && <2.3
     , ask-core       >=0.1     && <0.2
     , ask-db         >=0.1     && <0.2
     , base           >=4.18    && <5
@@ -49,6 +50,9 @@ library
     , resource-pool  >=0.4     && <0.6
     , scientific     >=0.3.7   && <0.4
     , text           >=2.0     && <2.2
+    , time           >=1.12    && <1.15
+    , uuid-types     >=1.0.5   && <1.1
+    , vector         >=0.13    && <0.14
 
 test-suite ask-db-sqlite-test
   import:         warnings
@@ -65,3 +69,4 @@ test-suite ask-db-sqlite-test
     , directory
     , hspec          >=2.10 && <3
     , text
+    , vector
