@@ -10,8 +10,8 @@ import Ask.Cli.Naming (stripRoleSuffix, toKebabCase, toPascalCase, toSnakeCase)
 import Ask.Cli.Templates
   ( renderController
   , renderDomain
-  , renderMigrationSql
-  , renderNewProjectFiles
+  , renderMigrationSqlFor
+  , renderNewProjectFilesFor
   , renderRepository
   , renderService
   )
@@ -117,7 +117,7 @@ mkMigrationFile rawName opts = do
   pure
     GeneratedFile
       { path = filePath
-      , content = renderMigrationSql rawName
+      , content = renderMigrationSqlFor opts.dialect rawName
       }
 
 syncSummary :: FilePath -> IO [String]
@@ -164,14 +164,14 @@ executeCommand :: Command -> IO [String]
 executeCommand cmd = case cmd of
   CmdVersion -> pure ["Ask CLI v" ++ askVersion]
   CmdHelp -> pure (lines usageText)
-  CmdNew projectName baseDir forceFlag -> do
+  CmdNew projectName baseDir forceFlag dialect -> do
     let projectRoot = baseDir </> T.unpack (toKebabCase projectName)
         files =
           [ GeneratedFile
               { path = projectRoot </> relPath
               , content = body
               }
-          | (relPath, body) <- renderNewProjectFiles projectName
+          | (relPath, body) <- renderNewProjectFilesFor dialect projectName
           ]
     written <- writeGeneratedFiles forceFlag files
     pure (["Created Ask project in " ++ projectRoot] ++ map ("  created " ++) written)

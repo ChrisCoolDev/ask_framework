@@ -1,6 +1,6 @@
 module Ask.Cli.WiringSpec (spec) where
 
-import Ask.Cli.Command (Command (..), MakeOptions (..), defaultMakeOptions)
+import Ask.Cli.Command (Command (..), MakeOptions (..), ProjectDialect (..), defaultMakeOptions)
 import Ask.Cli.Generator (executeCommand)
 import Ask.Cli.Wiring (ProjectInfo (..), detectProjectInfo, discoverSourceModules)
 import Control.Exception (bracket)
@@ -33,7 +33,7 @@ spec :: Spec
 spec = describe "Ask.Cli.Wiring" $ do
   it "auto-detects namespace, wires AppServiceProvider + Routes/Api, syncs .cabal, and sets clean table name" $
     withTempDir $ \tmpDir -> do
-      _ <- executeCommand (CmdNew "my-blog" tmpDir False)
+      _ <- executeCommand (CmdNew "my-blog" tmpDir False DialectSqlite)
       let root = tmpDir </> "my-blog"
 
       info <- detectProjectInfo root

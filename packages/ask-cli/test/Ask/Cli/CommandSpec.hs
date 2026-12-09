@@ -14,24 +14,29 @@ spec = describe "Ask.Cli.Command" $ do
 
   it "parses new and make:* commands with options" $ do
     parseArgs ["new", "my-blog", "--dir", "/tmp/work", "--force"]
-      `shouldBe` Right (CmdNew "my-blog" "/tmp/work" True)
+      `shouldBe` Right (CmdNew "my-blog" "/tmp/work" True DialectSqlite)
+
+    parseArgs ["new", "my-pg-api", "--dialect", "postgres"]
+      `shouldBe` Right (CmdNew "my-pg-api" "." False DialectPostgres)
 
     parseArgs ["make:controller", "UserController", "--namespace", "BlogApi", "-d", "/tmp/proj"]
       `shouldBe` Right
         ( CmdMakeController
             "UserController"
-            (MakeOptions {namespace = Just "BlogApi", targetDir = "/tmp/proj", force = False})
+            (MakeOptions {namespace = Just "BlogApi", targetDir = "/tmp/proj", force = False, dialect = DialectSqlite})
         )
 
     parseArgs ["make:service", "Post", "-n", "BlogApi", "-f"]
       `shouldBe` Right
         ( CmdMakeService
             "Post"
-            (MakeOptions {namespace = Just "BlogApi", targetDir = ".", force = True})
+            (MakeOptions {namespace = Just "BlogApi", targetDir = ".", force = True, dialect = DialectSqlite})
         )
 
     parseArgs ["make:repository", "Post"] `shouldBe` Right (CmdMakeRepository "Post" defaultMakeOptions)
     parseArgs ["make:migration", "create_posts"] `shouldBe` Right (CmdMakeMigration "create_posts" defaultMakeOptions)
+    parseArgs ["make:migration", "create_posts", "--dialect", "postgres"]
+      `shouldBe` Right (CmdMakeMigration "create_posts" (defaultMakeOptions {dialect = DialectPostgres}))
     parseArgs ["make:resource", "Post"] `shouldBe` Right (CmdMakeResource "Post" defaultMakeOptions)
     parseArgs ["sync", "--dir", "/tmp/proj"] `shouldBe` Right (CmdSync "/tmp/proj")
     parseArgs ["dev", "-d", "/tmp/proj"] `shouldBe` Right (CmdDev "/tmp/proj")
@@ -46,4 +51,5 @@ spec = describe "Ask.Cli.Command" $ do
     parseArgs ["new"] `shouldBe` Left "Missing project name for 'new'"
     parseArgs ["make:controller"] `shouldBe` Left "Missing name argument"
     parseArgs ["make:service", "Post", "--bogus"] `shouldBe` Left "Unknown option: --bogus"
+    parseArgs ["new", "app", "--dialect", "mysql"] `shouldBe` Left "Unknown dialect 'mysql' (expected: sqlite or postgres)"
     parseArgs ["unknown:cmd"] `shouldBe` Left "Unknown command: unknown:cmd"

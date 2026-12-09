@@ -1,5 +1,7 @@
 module Ask.Cli.Command
-  ( MakeOptions (..)
+  ( ProjectDialect (..)
+  , parseDialect
+  , MakeOptions (..)
   , defaultMakeOptions
   , BuildOptions (..)
   , defaultBuildOptions
@@ -13,10 +15,25 @@ import Ask.Core (askVersion)
 import Data.Text (Text)
 import Data.Text qualified as T
 
+data ProjectDialect
+  = DialectSqlite
+  | DialectPostgres
+  deriving stock (Eq, Show)
+
+parseDialect :: Text -> Either Text ProjectDialect
+parseDialect raw = case T.toLower (T.strip raw) of
+  "sqlite" -> Right DialectSqlite
+  "sqlite3" -> Right DialectSqlite
+  "postgres" -> Right DialectPostgres
+  "postgresql" -> Right DialectPostgres
+  "pg" -> Right DialectPostgres
+  _ -> Left ("Unknown dialect '" <> raw <> "' (expected: sqlite or postgres)")
+
 data MakeOptions = MakeOptions
   { namespace :: !(Maybe Text)
   , targetDir :: !FilePath
   , force :: !Bool
+  , dialect :: !ProjectDialect
   }
   deriving stock (Eq, Show)
 
@@ -26,6 +43,7 @@ defaultMakeOptions =
     { namespace = Nothing
     , targetDir = "."
     , force = False
+    , dialect = DialectSqlite
     }
 
 data BuildOptions = BuildOptions
@@ -44,7 +62,7 @@ defaultBuildOptions =
 data Command
   = CmdVersion
   | CmdHelp
-  | CmdNew !Text !FilePath !Bool
+  | CmdNew !Text !FilePath !Bool !ProjectDialect
   | CmdMakeController !Text !MakeOptions
   | CmdMakeService !Text !MakeOptions
   | CmdMakeRepository !Text !MakeOptions
@@ -80,10 +98,11 @@ usageText =
     , "  help                      Show this help message"
     , ""
     , "Options:"
-    , "  --namespace, -n <Name>    Override auto-detected Haskell module namespace"
-    , "  --dir, -d <path>          Target base directory (default: .)"
-    , "  --force, -f               Overwrite existing files if present"
-    , "  --release, -r             Enable -O2 production optimization (for build / serve)"
+    , "  --namespace, -n <Name>      Override auto-detected Haskell module namespace"
+    , "  --dir, -d <path>            Target base directory (default: .)"
+    , "  --dialect <sqlite|postgres> SQL dialect for new/migrations (default: sqlite)"
+    , "  --force, -f                 Overwrite existing files if present"
+    , "  --release, -r               Enable -O2 production optimization (for build / serve)"
     ]
 
 -- | Parse CLI arguments into a typed 'Command'.
@@ -115,18 +134,22 @@ parseNew rest = case rest of
   [] -> Left "Missing project name for 'new'"
   (rawName : flags) -> do
     validName <- validateName (T.pack rawName)
-    opts <- parseNewFlags "." False flags
-    pure (CmdNew validName (fst opts) (snd opts))
+    (dir, forceFlag, dialect) <- parseNewFlags "." False DialectSqlite flags
+    pure (CmdNew validName dir forceFlag dialect)
 
-parseNewFlags :: FilePath -> Bool -> [String] -> Either Text (FilePath, Bool)
-parseNewFlags dir forceFlag [] = Right (dir, forceFlag)
-parseNewFlags _ forceFlag ("--dir" : d : rest) = parseNewFlags d forceFlag rest
-parseNewFlags _ forceFlag ("-d" : d : rest) = parseNewFlags d forceFlag rest
-parseNewFlags _ _ ["--dir"] = Left "Missing path after --dir"
-parseNewFlags _ _ ["-d"] = Left "Missing path after -d"
-parseNewFlags dir _ ("--force" : rest) = parseNewFlags dir True rest
-parseNewFlags dir _ ("-f" : rest) = parseNewFlags dir True rest
-parseNewFlags _ _ (flag : _) = Left ("Unknown option for 'new': " <> T.pack flag)
+parseNewFlags :: FilePath -> Bool -> ProjectDialect -> [String] -> Either Text (FilePath, Bool, ProjectDialect)
+parseNewFlags dir forceFlag dialect [] = Right (dir, forceFlag, dialect)
+parseNewFlags _ forceFlag dialect ("--dir" : d : rest) = parseNewFlags d forceFlag dialect rest
+parseNewFlags _ forceFlag dialect ("-d" : d : rest) = parseNewFlags d forceFlag dialect rest
+parseNewFlags _ _ _ ["--dir"] = Left "Missing path after --dir"
+parseNewFlags _ _ _ ["-d"] = Left "Missing path after -d"
+parseNewFlags dir _ dialect ("--force" : rest) = parseNewFlags dir True dialect rest
+parseNewFlags dir _ dialect ("-f" : rest) = parseNewFlags dir True dialect rest
+parseNewFlags dir forceFlag _ ("--dialect" : rawD : rest) = do
+  d <- parseDialect (T.pack rawD)
+  parseNewFlags dir forceFlag d rest
+parseNewFlags _ _ _ ["--dialect"] = Left "Missing dialect after --dialect"
+parseNewFlags _ _ _ (flag : _) = Left ("Unknown option for 'new': " <> T.pack flag)
 
 parseDirCommand :: (FilePath -> Command) -> [String] -> Either Text Command
 parseDirCommand ctor flags = ctor <$> parseDirFlags "." flags
@@ -168,11 +191,15 @@ parseMakeFlags opts ("-n" : ns : rest) = do
 parseMakeFlags _ ["--namespace"] = Left "Missing value after --namespace"
 parseMakeFlags _ ["-n"] = Left "Missing value after -n"
 parseMakeFlags opts ("--dir" : d : rest) =
-  parseMakeFlags (MakeOptions {namespace = opts.namespace, targetDir = d, force = opts.force}) rest
+  parseMakeFlags (MakeOptions {namespace = opts.namespace, targetDir = d, force = opts.force, dialect = opts.dialect}) rest
 parseMakeFlags opts ("-d" : d : rest) =
-  parseMakeFlags (MakeOptions {namespace = opts.namespace, targetDir = d, force = opts.force}) rest
+  parseMakeFlags (MakeOptions {namespace = opts.namespace, targetDir = d, force = opts.force, dialect = opts.dialect}) rest
 parseMakeFlags _ ["--dir"] = Left "Missing path after --dir"
 parseMakeFlags _ ["-d"] = Left "Missing path after -d"
+parseMakeFlags opts ("--dialect" : rawD : rest) = do
+  d <- parseDialect (T.pack rawD)
+  parseMakeFlags (opts {dialect = d}) rest
+parseMakeFlags _ ["--dialect"] = Left "Missing dialect after --dialect"
 parseMakeFlags opts ("--force" : rest) = parseMakeFlags (opts {force = True}) rest
 parseMakeFlags opts ("-f" : rest) = parseMakeFlags (opts {force = True}) rest
 parseMakeFlags _ (flag : _) = Left ("Unknown option: " <> T.pack flag)

@@ -4,9 +4,12 @@ module Ask.Cli.Templates
   , renderService
   , renderController
   , renderMigrationSql
+  , renderMigrationSqlFor
   , renderNewProjectFiles
+  , renderNewProjectFilesFor
   ) where
 
+import Ask.Cli.Command (ProjectDialect (..))
 import Ask.Cli.Naming (toKebabCase, toPascalCase, toSnakeCase)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -246,31 +249,66 @@ deriveTableName raw =
       withoutSuffix = fromMaybe withoutPrefix (T.stripSuffix "_table" withoutPrefix)
    in if T.null withoutSuffix then snake else withoutSuffix
 
--- | Render a SQL migration skeleton with Up and Down sections.
+-- | Render a SQL migration skeleton with Up and Down sections (default SQLite dialect).
 renderMigrationSql :: Text -> Text
-renderMigrationSql migName =
+renderMigrationSql = renderMigrationSqlFor DialectSqlite
+
+-- | Render a dialect-aware SQL migration skeleton with Up and Down sections.
+renderMigrationSqlFor :: ProjectDialect -> Text -> Text
+renderMigrationSqlFor dialect migName =
   let tbl = deriveTableName migName
+      (idCol, tsCol) = case dialect of
+        DialectSqlite ->
+          ( "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+          , "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
+          )
+        DialectPostgres ->
+          ( "  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+          , "  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+          )
    in T.unlines
         [ "-- Migration: " <> toSnakeCase migName
         , ""
         , "-- +ask Up"
         , "CREATE TABLE IF NOT EXISTS \"" <> tbl <> "\" ("
-        , "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        , idCol
         , "  name TEXT NOT NULL,"
-        , "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        , tsCol
         , ");"
         , ""
         , "-- +ask Down"
         , "DROP TABLE IF EXISTS \"" <> tbl <> "\";"
         ]
 
--- | Render all initial files for @ask new <projectName>@ (paths relative to project root).
+-- | Render all initial files for @ask new <projectName>@ (default SQLite dialect).
 renderNewProjectFiles :: Text -> [(FilePath, Text)]
-renderNewProjectFiles projectName =
+renderNewProjectFiles = renderNewProjectFilesFor DialectSqlite
+
+-- | Render all initial files for @ask new <projectName>@ targeting the specified 'ProjectDialect'.
+renderNewProjectFilesFor :: ProjectDialect -> Text -> [(FilePath, Text)]
+renderNewProjectFilesFor dialect projectName =
   let pkgName = toKebabCase projectName
       pkgStr = T.unpack pkgName
+      dbSnake = toSnakeCase projectName
       ns = toPascalCase projectName
       nsStr = T.unpack ns
+      dbPkgDep = case dialect of
+        DialectSqlite -> "    , ask-db-sqlite"
+        DialectPostgres -> "    , ask-db-postgres"
+      envDbLines = case dialect of
+        DialectSqlite ->
+          [ "DB_PATH=" <> pkgName <> ".sqlite3"
+          ]
+        DialectPostgres ->
+          [ "DATABASE_URL=postgres://postgres:postgres@localhost:5432/" <> dbSnake
+          , "DB_POOL_SIZE=16"
+          ]
+      appImportDb = case dialect of
+        DialectSqlite -> "import Ask.Db.Sqlite (sqliteFromEnv)"
+        DialectPostgres -> "import Ask.Db.Postgres (postgresFromEnv)"
+      appUseDb = case dialect of
+        DialectSqlite -> "  useDatabase (sqliteFromEnv \"" <> pkgName <> ".sqlite3\")"
+        DialectPostgres -> "  useDatabase (postgresFromEnv \"postgres://postgres:postgres@localhost:5432/" <> dbSnake <> "\")"
    in [ ( pkgStr <> ".cabal"
         , T.unlines
             [ "cabal-version: 3.0"
@@ -301,7 +339,7 @@ renderNewProjectFiles projectName =
             , "  build-depends:"
             , "    , aeson"
             , "    , ask"
-            , "    , ask-db-sqlite"
+            , dbPkgDep
             , "    , base           >=4.18 && <5"
             , "    , containers"
             , "    , text"
@@ -357,11 +395,12 @@ renderNewProjectFiles projectName =
         )
       , ( ".env.example"
         , T.unlines
-            [ "APP_PORT=8080"
-            , "APP_DEBUG=true"
-            , "LOG_FORMAT=text"
-            , "DB_PATH=" <> pkgName <> ".sqlite3"
-            ]
+            ( [ "APP_PORT=8080"
+              , "APP_DEBUG=true"
+              , "LOG_FORMAT=text"
+              ]
+                <> envDbLines
+            )
         )
       , ( "README.md"
         , T.unlines
@@ -397,14 +436,14 @@ renderNewProjectFiles projectName =
             [ "module " <> ns <> ".App (app) where"
             , ""
             , "import Ask"
-            , "import Ask.Db.Sqlite (sqliteFromEnv)"
+            , appImportDb
             , "import " <> ns <> ".Providers.AppServiceProvider (appProviders)"
             , "import " <> ns <> ".Routes.Api (apiRoutes)"
             , ""
             , "app :: AskApp"
             , "app = configureApp $ do"
             , "  useAppName \"" <> ns <> "\""
-            , "  useDatabase (sqliteFromEnv \"" <> pkgName <> ".sqlite3\")"
+            , appUseDb
             , "  register appProviders"
             , "  useRoutes apiRoutes"
             ]
