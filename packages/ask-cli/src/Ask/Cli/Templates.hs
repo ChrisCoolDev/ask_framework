@@ -293,8 +293,8 @@ renderNewProjectFilesFor dialect projectName =
       ns = toPascalCase projectName
       nsStr = T.unpack ns
       dbPkgDep = case dialect of
-        DialectSqlite -> "    , ask-db-sqlite"
-        DialectPostgres -> "    , ask-db-postgres"
+        DialectSqlite -> "    , ask-db-sqlite  >=0.1 && <0.2"
+        DialectPostgres -> "    , ask-db-postgres >=0.1 && <0.2"
       envDbLines = case dialect of
         DialectSqlite ->
           [ "DB_PATH=" <> pkgName <> ".sqlite3"
@@ -338,9 +338,9 @@ renderNewProjectFilesFor dialect projectName =
             , "    " <> ns <> ".Routes.Api"
             , "  build-depends:"
             , "    , aeson"
-            , "    , ask"
+            , "    , ask            >=0.1 && <0.2"
             , dbPkgDep
-            , "    , base           >=4.18 && <5"
+            , "    , base           >=4.18 && <4.22"
             , "    , containers"
             , "    , text"
             , "    , wai"
@@ -352,26 +352,16 @@ renderNewProjectFilesFor dialect projectName =
             , "  ghc-options:    -threaded -rtsopts \"-with-rtsopts=-N -qg\""
             , "  build-depends:"
             , "    , " <> pkgName
-            , "    , ask"
-            , "    , base           >=4.18 && <5"
+            , "    , ask            >=0.1 && <0.2"
+            , "    , base           >=4.18 && <4.22"
             ]
         )
       , ( "cabal.project"
         , T.unlines
             [ "packages: ."
             , ""
-            , "source-repository-package"
-            , "  type: git"
-            , "  location: https://github.com/ChrisCoolDev/ask_framework.git"
-            , "  tag: v0.1.0"
-            , "  subdir:"
-            , "    packages/ask-core"
-            , "    packages/ask-validation"
-            , "    packages/ask-http"
-            , "    packages/ask-db"
-            , "    packages/ask-db-sqlite"
-            , "    packages/ask-db-postgres"
-            , "    packages/ask"
+            , "-- Resolves `ask` and its database drivers directly from Hackage."
+            , "-- Run `cabal update` before the first build."
             ]
         )
       , ( ".gitignore"
