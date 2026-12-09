@@ -5,7 +5,7 @@ module Main (main) where
 
 import Ask
 import Ask.Db.Sqlite (sqliteInMemory, sqliteLastInsertId)
-import Control.Exception (bracket)
+import Control.Exception (bracket, try)
 import Data.Aeson (FromJSON, ToJSON, decode, encode)
 import Data.Function ((&))
 import Data.Int (Int64)
@@ -261,6 +261,40 @@ appSpec = describe "Ask.Application (Laravel-style multi-service & multi-control
               resList <- srequest (SRequest (setPath defaultRequest "/api/v1/books") "")
               liftIO $ HT.statusCode (simpleStatus resList) `shouldBe` 200
               liftIO $ decode (simpleBody resList) `shouldBe` Just [Book 1 "Refactoring" 1]
+          )
+          booted.waiApp
+
+  it "fails fast at boot on requireDependency and supports zero-lookup useRoutesWith factories" $
+    withTempMigrationsDir $ \migDir -> do
+      TIO.writeFile
+        (migDir </> "001_init.sql")
+        "CREATE TABLE authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);\n\
+        \CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, author_id INTEGER NOT NULL);\n"
+      (logger, _) <- mkMemoryLogger Debug
+      let brokenApp = configureApp $ do
+            disableAutoMigrations
+            requireDependency @BookService
+      bootRes <- try @ContainerError (withBootedAppWith brokenApp emptyConfig logger (\_ -> pure ()))
+      bootRes `shouldBe` Left (MissingDependency "BookService")
+
+      let factoryApp = configureApp $ do
+            useDatabase sqliteInMemory
+            useMigrationsDir migDir
+            register $ do
+              registerAuthorService
+              registerBookService
+            requireDependency @BookService
+            useRoutesWith $ \c -> do
+              bookSvc <- resolveDepIO @BookService c
+              pure $
+                get "/fast/books" $ \_ ->
+                  liftIO bookSvc.listBooks >>= ok
+      withBootedAppWith factoryApp emptyConfig logger $ \booted ->
+        runSession
+          ( do
+              res <- srequest (SRequest (setPath defaultRequest "/fast/books") "")
+              liftIO $ HT.statusCode (simpleStatus res) `shouldBe` 200
+              liftIO $ decode @[Book] (simpleBody res) `shouldBe` Just []
           )
           booted.waiApp
 
