@@ -18,12 +18,14 @@ import Ask.Http.ExceptionHandler (ExceptionHandler, defaultExceptionHandler)
 import Ask.Http.Middleware (Middleware, applyMiddlewares)
 import Ask.Http.Request
   ( BodyStream (..)
+  , HttpMethod (GET, HEAD)
   , Request (..)
+  , RequestAttributes
   , emptyAttributes
+  , insertAttribute
   , methodFromByteString
   , methodToText
   , readBodyBounded
-  , withAttribute
   )
 import Ask.Http.Response (Response (..), ResponseStreamBody (..), jsonResponse, withHeader)
 import Ask.Http.Router (RouteMatch (..), Router, matchRoute)
@@ -93,12 +95,16 @@ mkRequestMeta :: Wai.Request -> (T.Text, [T.Text], Map.Map T.Text (Maybe T.Text)
 mkRequestMeta waiReq =
   let segs = filter (not . T.null) (Wai.pathInfo waiReq)
       normalizedPath = "/" <> T.intercalate "/" segs
+      rawQuery = Wai.queryString waiReq
       qParams =
-        Map.fromList
-          ( map
-              (bimap TE.decodeUtf8Lenient (fmap TE.decodeUtf8Lenient))
-              (Wai.queryString waiReq)
-          )
+        if null rawQuery
+          then Map.empty
+          else
+            Map.fromList
+              ( map
+                  (bimap TE.decodeUtf8Lenient (fmap TE.decodeUtf8Lenient))
+                  rawQuery
+              )
    in (normalizedPath, segs, qParams)
 
 -- | Convert a WAI 'Wai.Request' into an Ask 'Request', eagerly reading the body
@@ -143,7 +149,10 @@ fromWaiRequest maxBytes waiReq = do
 -- any body bytes upfront, allowing routing, auth, and streaming handlers to
 -- inspect headers or stream large payloads in O(1) memory.
 fromWaiRequestLazy :: Int -> Wai.Request -> IO (Either HttpError Request)
-fromWaiRequestLazy maxBytes waiReq = do
+fromWaiRequestLazy = fromWaiRequestLazyWith emptyAttributes
+
+fromWaiRequestLazyWith :: RequestAttributes -> Int -> Wai.Request -> IO (Either HttpError Request)
+fromWaiRequestLazyWith baseAttrs maxBytes waiReq = do
   let rawVerb = Wai.requestMethod waiReq
   case methodFromByteString rawVerb of
     Nothing ->
@@ -157,14 +166,18 @@ fromWaiRequestLazy maxBytes waiReq = do
             )
         )
     Just m -> do
-      consumedRef <- newIORef Nothing
       let (normalizedPath, segs, qParams) = mkRequestMeta waiReq
-          stream =
-            BodyStream
-              { nextChunk = Wai.getRequestBodyChunk waiReq
-              , maxBytes = maxBytes
-              , consumedRef = consumedRef
-              }
+      mStream <- case Wai.requestBodyLength waiReq of
+        Wai.KnownLength 0 | m == GET || m == HEAD -> pure Nothing
+        _ -> do
+          consumedRef <- newIORef Nothing
+          pure $
+            Just
+              BodyStream
+                { nextChunk = Wai.getRequestBodyChunk waiReq
+                , maxBytes = maxBytes
+                , consumedRef = consumedRef
+                }
       pure
         ( Right
             Request
@@ -176,18 +189,37 @@ fromWaiRequestLazy maxBytes waiReq = do
               , queryParams = qParams
               , routeParams = Map.empty
               , body = BSL.empty
-              , bodySource = Just stream
-              , attributes = emptyAttributes
+              , bodySource = mStream
+              , attributes = baseAttrs
               }
         )
 
+statusFromCode :: Int -> HT.Status
+statusFromCode code = case code of
+  200 -> HT.status200
+  201 -> HT.status201
+  204 -> HT.status204
+  400 -> HT.status400
+  401 -> HT.status401
+  403 -> HT.status403
+  404 -> HT.status404
+  405 -> HT.status405
+  409 -> HT.status409
+  413 -> HT.status413
+  422 -> HT.status422
+  429 -> HT.status429
+  500 -> HT.status500
+  501 -> HT.status501
+  _ -> HT.mkStatus code ""
+
 -- | Convert an Ask 'Response' into a WAI 'Wai.Response' (supporting buffered,
--- streaming, SSE, and zero-copy file responses).
+-- builder-backed, streaming, SSE, and zero-copy file responses).
 toWaiResponse :: Response -> Wai.Response
 toWaiResponse res =
-  let statusCode = HT.mkStatus res.status ""
+  let statusCode = statusFromCode res.status
    in case res.streamBody of
         Nothing -> Wai.responseLBS statusCode res.headers res.body
+        Just (StreamBuilder b) -> Wai.responseBuilder statusCode res.headers b
         Just (StreamChunks writer) ->
           Wai.responseStream statusCode res.headers $ \writeBuilder flush ->
             writer (writeBuilder . BSB.byteString) flush
@@ -202,28 +234,29 @@ toWaiApplicationWith ::
   [Middleware env] ->
   Router env ->
   Wai.Application
-toWaiApplicationWith cfg env globalMiddlewares router waiReq respond = do
+toWaiApplicationWith cfg env globalMiddlewares router =
   let exHandler = fromMaybe (defaultExceptionHandler cfg.debugMode) cfg.exceptionHandler
-  reqOrErr <- fromWaiRequestLazy cfg.maxBodyBytes waiReq
-  askRes <- case reqOrErr of
-    Left httpErr -> pure (exHandler (toException httpErr))
-    Right rawReq -> do
-      let req = withAttribute exHandler rawReq
-          coreHandler r = case matchRoute router r.method r.pathSegments of
-            RouteFound params handler -> handler (r {routeParams = params})
-            MethodNotAllowed allowed ->
-              let allowHeader = TE.encodeUtf8 (T.intercalate ", " (map methodToText allowed))
-                  errBody = mkHttpError 405 "METHOD_NOT_ALLOWED" "Method Not Allowed" Nothing
-               in pure (withHeader "Allow" allowHeader (jsonResponse 405 errBody))
-            RouteNotFound -> abortNotFound "Route not found"
-          pipeline = applyMiddlewares globalMiddlewares coreHandler
-      result <- try @SomeException (runAskM env (pipeline req))
-      case result of
-        Right res -> pure res
-        Left ex -> case fromException @SomeAsyncException ex of
-          Just _ -> throwIO ex
-          Nothing -> pure (exHandler ex)
-  respond (toWaiResponse askRes)
+      baseAttrs = insertAttribute exHandler emptyAttributes
+      coreHandler r = case matchRoute router r.method r.pathSegments of
+        RouteFound params handler -> handler (r {routeParams = params})
+        MethodNotAllowed allowed ->
+          let allowHeader = TE.encodeUtf8 (T.intercalate ", " (map methodToText allowed))
+              errBody = mkHttpError 405 "METHOD_NOT_ALLOWED" "Method Not Allowed" Nothing
+           in pure (withHeader "Allow" allowHeader (jsonResponse 405 errBody))
+        RouteNotFound -> abortNotFound "Route not found"
+      pipeline = applyMiddlewares globalMiddlewares coreHandler
+   in \waiReq respond -> do
+        reqOrErr <- fromWaiRequestLazyWith baseAttrs cfg.maxBodyBytes waiReq
+        askRes <- case reqOrErr of
+          Left httpErr -> pure (exHandler (toException httpErr))
+          Right req -> do
+            result <- try @SomeException (runAskM env (pipeline req))
+            case result of
+              Right res -> pure res
+              Left ex -> case fromException @SomeAsyncException ex of
+                Just _ -> throwIO ex
+                Nothing -> pure (exHandler ex)
+        respond (toWaiResponse askRes)
 
 -- | Build a WAI 'Wai.Application' using 'defaultServerConfig'.
 toWaiApplication :: env -> [Middleware env] -> Router env -> Wai.Application

@@ -15,13 +15,14 @@ import Ask.Core
   ( AskM
   , Has
   , HttpError (..)
-  , Logger
+  , LogLevel (..)
+  , Logger (..)
   , abortUnauthorized
   , abortWith
+  , inject
   , liftIO
-  , logErrorFields
-  , logInfoFields
   , withRunInIO
+  , writeLog
   )
 import Ask.Http.ExceptionHandler (ExceptionHandler, defaultExceptionHandler)
 import Ask.Http.Request
@@ -40,10 +41,12 @@ import Data.Aeson (Value (..))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.Maybe (fromMaybe, isJust)
+import Data.Scientific (scientific)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Typeable (Typeable)
+import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 
 -- | Core request handler type in Ask.
@@ -68,51 +71,83 @@ exceptionHandlerMiddleware exHandler next req = do
       Just _ -> liftIO (throwIO ex)
       Nothing -> pure (exHandler ex)
 
+durationMsScientific :: Word64 -> Word64 -> Value
+durationMsScientific startNs endNs =
+  Number (scientific (fromIntegral ((endNs - startNs) `div` 10000)) (-2))
+
 -- | Log incoming HTTP requests with method, path, status code, and monotonic
--- duration in ms. Unexpected synchronous exceptions are logged at 'Error'
--- level with status 500 before being rethrown to the exception handler.
+-- duration in ms. Skips clock syscalls and field allocations when 'Info' is
+-- below the configured 'Logger' threshold, while still logging 5xx responses
+-- and unexpected exceptions at 'Error' level.
 requestLoggerMiddleware :: Has Logger env => Middleware env
 requestLoggerMiddleware next req = do
-  startNs <- liftIO getMonotonicTimeNSec
-  resOrEx <- withRunInIO $ \runInIO ->
-    try @SomeException (runInIO (next req))
-  endNs <- liftIO getMonotonicTimeNSec
-  let elapsedMs :: Double
-      elapsedMs = fromIntegral (endNs - startNs) / 1e6
-  case resOrEx of
-    Right res -> do
-      let logFields =
-            [ ("method", String (methodToText req.method))
-            , ("path", String req.path)
-            , ("status", Number (fromIntegral res.status))
-            , ("duration_ms", Number (realToFrac elapsedMs))
-            ]
-      if res.status >= 500
-        then logErrorFields "HTTP request" logFields
-        else logInfoFields "HTTP request" logFields
-      pure res
-    Left ex -> case fromException @SomeAsyncException ex of
-      Just _ -> liftIO (throwIO ex)
-      Nothing -> case fromException @HttpError ex of
-        Just httpErr -> do
-          logInfoFields
-            "HTTP request"
-            [ ("method", String (methodToText req.method))
-            , ("path", String req.path)
-            , ("status", Number (fromIntegral httpErr.status))
-            , ("duration_ms", Number (realToFrac elapsedMs))
-            ]
-          abortWith httpErr
-        Nothing -> do
-          logErrorFields
-            "Unhandled HTTP exception"
-            [ ("method", String (methodToText req.method))
-            , ("path", String req.path)
-            , ("status", Number 500)
-            , ("duration_ms", Number (realToFrac elapsedMs))
-            , ("error", String (T.pack (displayException ex)))
-            ]
-          liftIO (throwIO ex)
+  logger <- inject @Logger
+  let trackInfo = Info >= logger.minLevel
+      trackError = Error >= logger.minLevel
+  if not trackInfo && not trackError
+    then next req
+    else do
+      startNs <- if trackInfo then liftIO getMonotonicTimeNSec else pure 0
+      resOrEx <- withRunInIO $ \runInIO ->
+        try @SomeException (runInIO (next req))
+      case resOrEx of
+        Right res -> do
+          let needsLog = if res.status >= 500 then trackError else trackInfo
+          if needsLog
+            then do
+              durVal <-
+                if trackInfo
+                  then durationMsScientific startNs <$> liftIO getMonotonicTimeNSec
+                  else pure (Number 0)
+              let logFields =
+                    [ ("method", String (methodToText req.method))
+                    , ("path", String req.path)
+                    , ("status", Number (fromIntegral res.status))
+                    , ("duration_ms", durVal)
+                    ]
+                  lvl = if res.status >= 500 then Error else Info
+              liftIO (writeLog logger lvl "HTTP request" logFields)
+            else pure ()
+          pure res
+        Left ex -> case fromException @SomeAsyncException ex of
+          Just _ -> liftIO (throwIO ex)
+          Nothing -> case fromException @HttpError ex of
+            Just httpErr -> do
+              if trackInfo
+                then do
+                  durVal <- durationMsScientific startNs <$> liftIO getMonotonicTimeNSec
+                  liftIO $
+                    writeLog
+                      logger
+                      Info
+                      "HTTP request"
+                      [ ("method", String (methodToText req.method))
+                      , ("path", String req.path)
+                      , ("status", Number (fromIntegral httpErr.status))
+                      , ("duration_ms", durVal)
+                      ]
+                else pure ()
+              abortWith httpErr
+            Nothing -> do
+              if trackError
+                then do
+                  durVal <-
+                    if trackInfo
+                      then durationMsScientific startNs <$> liftIO getMonotonicTimeNSec
+                      else pure (Number 0)
+                  liftIO $
+                    writeLog
+                      logger
+                      Error
+                      "Unhandled HTTP exception"
+                      [ ("method", String (methodToText req.method))
+                      , ("path", String req.path)
+                      , ("status", Number 500)
+                      , ("duration_ms", durVal)
+                      , ("error", String (T.pack (displayException ex)))
+                      ]
+                else pure ()
+              liftIO (throwIO ex)
 
 -- | Authenticate requests via an @Authorization: Bearer <token>@ header and attach
 -- the resolved user value to 'Request' attributes via 'withAttribute'.
