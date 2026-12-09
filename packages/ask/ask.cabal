@@ -9,7 +9,7 @@ homepage:      https://github.com/ChrisCoolDev/ask_framework
 bug-reports:   https://github.com/ChrisCoolDev/ask_framework/issues
 license:       MIT
 license-file:  LICENSE
-author:        Chris
+author:        Christian Ludovic 
 maintainer:    talchrist09@gmail.com
 category:      Web
 build-type:    Simple
